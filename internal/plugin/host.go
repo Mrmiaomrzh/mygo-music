@@ -167,6 +167,10 @@ func (p *Plugin) installHost(v *vm) error {
 			"rsaEncryptPkcs1": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 				key := []byte(moejs.Arg(args, 0).String())
 				data := []byte(moejs.Arg(args, 1).String())
+				encoding := ""
+				if len(args) > 2 {
+					encoding = moejs.Arg(args, 2).String()
+				}
 				if len(data) > maxCryptoData {
 					return moejs.Undefined(), fmt.Errorf("data is longer than %d bytes", maxCryptoData)
 				}
@@ -174,7 +178,7 @@ func (p *Plugin) installHost(v *vm) error {
 				if err != nil {
 					return moejs.Undefined(), err
 				}
-				return moejs.String(base64.StdEncoding.EncodeToString(out)), nil
+				return encodeCrypto(out, encoding)
 			}),
 		},
 		"removeDataDir": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
