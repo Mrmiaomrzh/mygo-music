@@ -5,8 +5,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/aes"
+	"crypto/cipher"
 	"crypto/md5"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -140,6 +146,35 @@ func (p *Plugin) installHost(v *vm) error {
 					return moejs.Undefined(), err
 				}
 				return moejs.String(hex.EncodeToString(out)), nil
+			}),
+			"aesCbcEncrypt": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				key := []byte(moejs.Arg(args, 0).String())
+				data := []byte(moejs.Arg(args, 1).String())
+				iv := []byte(moejs.Arg(args, 2).String())
+				encoding := ""
+				if len(args) > 3 {
+					encoding = moejs.Arg(args, 3).String()
+				}
+				if len(data) > maxCryptoData {
+					return moejs.Undefined(), fmt.Errorf("data is longer than %d bytes", maxCryptoData)
+				}
+				out, err := aesCBC(key, data, iv)
+				if err != nil {
+					return moejs.Undefined(), err
+				}
+				return encodeCrypto(out, encoding)
+			}),
+			"rsaEncryptPkcs1": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				key := []byte(moejs.Arg(args, 0).String())
+				data := []byte(moejs.Arg(args, 1).String())
+				if len(data) > maxCryptoData {
+					return moejs.Undefined(), fmt.Errorf("data is longer than %d bytes", maxCryptoData)
+				}
+				out, err := rsaEncryptPKCS1(key, data)
+				if err != nil {
+					return moejs.Undefined(), err
+				}
+				return moejs.String(base64.StdEncoding.EncodeToString(out)), nil
 			}),
 		},
 		"removeDataDir": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
@@ -442,6 +477,63 @@ func (p *Plugin) spawn(v *vm) native {
 				return promise, nil
 			}),
 		})
+	}
+}
+
+// maxCryptoData is the longest input a plugin may hand to the crypto
+// functions, so that a plugin can't hold the app up with one call.
+const maxCryptoData = 1 << 20
+
+// aesCBC encrypts text as AES in CBC mode with PKCS#7 padding. Plugins have it
+// for the services whose requests are made that way: it's not for keeping
+// secrets.
+func aesCBC(key, text, iv []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(iv) != block.BlockSize() {
+		return nil, fmt.Errorf("iv is %d bytes, not %d", len(iv), block.BlockSize())
+	}
+	pad := block.BlockSize() - len(text)%block.BlockSize()
+	text = append(append([]byte(nil), text...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	out := make([]byte, len(text))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, text)
+	return out, nil
+}
+
+// rsaEncryptPKCS1 encrypts text with an RSA public key in PKCS#1 v1.5, as the
+// services that sign in with weapi take it. The key is PEM, either a public key
+// or an RSA public key.
+func rsaEncryptPKCS1(publicKeyPEM, text []byte) ([]byte, error) {
+	block, _ := pem.Decode(publicKeyPEM)
+	if block == nil {
+		return nil, errors.New("the public key is not PEM")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		key, err := x509.ParsePKCS1PublicKey(block.Bytes)
+		if err != nil {
+			return nil, errors.New("the public key is not an RSA public key")
+		}
+		return rsa.EncryptPKCS1v15(rand.Reader, key, text)
+	}
+	key, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("the public key is not an RSA public key")
+	}
+	return rsa.EncryptPKCS1v15(rand.Reader, key, text)
+}
+
+// encodeCrypto writes encrypted bytes as base64, the default, or hex.
+func encodeCrypto(out []byte, encoding string) (moejs.Value, error) {
+	switch encoding {
+	case "", "base64":
+		return moejs.String(base64.StdEncoding.EncodeToString(out)), nil
+	case "hex":
+		return moejs.String(hex.EncodeToString(out)), nil
+	default:
+		return moejs.Undefined(), fmt.Errorf("unknown encoding %q, use base64 or hex", encoding)
 	}
 }
 

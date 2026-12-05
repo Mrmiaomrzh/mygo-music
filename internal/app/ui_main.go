@@ -13,11 +13,13 @@ import (
 const sidebarWidth = 232
 
 func (a *app) view(c *ui.Context) {
+	c.SetZoom(a.settings.zoom())
 	t := *c.Theme()
 	a.pal = paletteFor(&t)
 	p := a.pal
 	useAccent(&t, p)
 	t.Selection = p.accent.Alpha(0.3)
+	t.Font = a.settings.FontFamily
 	c.SetTheme(&t)
 
 	a.shortcuts(c)

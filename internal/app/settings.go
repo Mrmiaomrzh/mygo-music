@@ -46,6 +46,45 @@ type settings struct {
 	Quality string `json:"quality"`
 	// Appearance is light, dark, or system to follow the system.
 	Appearance string `json:"appearance"`
+	// FontFamily is the family of the app's text, from the system or a
+	// font imported; "" is the system's own.
+	FontFamily string `json:"fontFamily,omitempty"`
+	// FontFile is the font imported, kept in the user data directory,
+	// which FontFamily names. It is read at launch.
+	FontFile string `json:"fontFile,omitempty"`
+	// UIScale is how large the app's content shows, 1 for its size.
+	UIScale float64 `json:"uiScale"`
+	// DesktopLyrics shows the lyrics of the song playing in a window of
+	// their own, over the desktop.
+	DesktopLyrics bool `json:"desktopLyrics"`
+	// DesktopLyricsLocked lets the pointer through the desktop lyrics, to
+	// what is under them, until they are unlocked from the menu.
+	DesktopLyricsLocked bool `json:"desktopLyricsLocked"`
+	// DesktopLyricsFont is the family of the desktop lyrics; "" is the
+	// app's own.
+	DesktopLyricsFont string `json:"desktopLyricsFont,omitempty"`
+	// DesktopLyricsSize is their type's size, in DIPs.
+	DesktopLyricsSize float64 `json:"desktopLyricsSize"`
+	// DesktopLyricsWidth is how wide their window is, in DIPs.
+	DesktopLyricsWidth float64 `json:"desktopLyricsWidth"`
+	// DesktopLyricsColor is the color of their type, as #rrggbb.
+	DesktopLyricsColor string `json:"desktopLyricsColor,omitempty"`
+	// DesktopLyricsStroke and DesktopLyricsShadow keep their type
+	// readable over any wallpaper.
+	DesktopLyricsStroke bool `json:"desktopLyricsStroke"`
+	DesktopLyricsShadow bool `json:"desktopLyricsShadow"`
+	// DesktopLyricsTranslation shows the translation of the line sung.
+	DesktopLyricsTranslation bool `json:"desktopLyricsTranslation"`
+	// DesktopLyricsNext shows the line after the one sung.
+	DesktopLyricsNext bool `json:"desktopLyricsNext"`
+	// DesktopLyricsKaraoke lights the line sung word by word.
+	DesktopLyricsKaraoke bool `json:"desktopLyricsKaraoke"`
+	// DesktopLyricsKeepPaused keeps the desktop lyrics up while paused.
+	DesktopLyricsKeepPaused bool `json:"desktopLyricsKeepPaused"`
+	// DesktopLyricsAlign is left, center, or right.
+	DesktopLyricsAlign string `json:"desktopLyricsAlign,omitempty"`
+	// DesktopLyricsBackdrop is how opaque their backdrop is, 0 for none.
+	DesktopLyricsBackdrop float64 `json:"desktopLyricsBackdrop"`
 	// GrowFromCover opens Now Playing out of the player bar's cover, and
 	// closes it back into it: an experiment the listener turns on. Off, it
 	// slides up from the bottom of the window.
@@ -91,7 +130,13 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048}
+	return settings{
+		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", UIScale: 1,
+		Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048,
+		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsColor: "#ffffff",
+		DesktopLyricsStroke: true, DesktopLyricsShadow: true, DesktopLyricsTranslation: true,
+		DesktopLyricsNext: true, DesktopLyricsKeepPaused: true, DesktopLyricsAlign: "center",
+	}
 }
 
 func settingsPath() (string, error) {

@@ -69,6 +69,9 @@ func (a *app) setMenu() {
 				a.showMain()
 				a.nowPlaying = !a.nowPlaying && a.pl.Current() != nil
 			})},
+			mygo.Separator(),
+			{Label: a.desktopLyricsLabel(), Accelerator: "CmdOrCtrl+Shift+L", Click: run(func() { a.desktop.toggleEnabled() })},
+			{Label: a.desktopLyricsLockLabel(), Accelerator: "CmdOrCtrl+Shift+K", Click: run(func() { a.desktop.toggleLocked() })},
 		}},
 		{Label: T("Window"), Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleMinimize, Label: T("Minimize")},

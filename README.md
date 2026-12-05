@@ -7,6 +7,7 @@ A native desktop music player written in Go with [MyGo](https://github.com/egois
 - Local files (MP3, FLAC, Ogg Vorbis, WAV, and ALAC, FLAC or AAC in .m4a and .aac) with tags, covers and `.lrc` lyrics
 - Playlists, liked songs, search, albums and artists
 - Now Playing with lyric stage styles, cover wall, queue, shuffle and repeat
+- Text size, and the font of the app's text, including fonts you import
 - Notch player on macOS, tray, media keys
 - Audio cache, fades on pause and seek, loudness normalization
 - Session restore
@@ -187,6 +188,8 @@ A plugin has the JavaScript standard library, timers, `fetch` and its relatives,
 | `host.removeDataDir(name)` | removes a folder inside `host.dataDir` |
 | `host.crypto.md5(text)` | its hash, in hex |
 | `host.crypto.aesEcbEncrypt(key, text)` | AES-ECB with PKCS#7 padding, in hex, for services whose requests are made that way |
+| `host.crypto.aesCbcEncrypt(key, text, iv, encoding?)` | AES-CBC with PKCS#7 padding, in base64, or in hex with `"hex"`; for services whose requests are made that way. From MyGo Music 0.2.0 |
+| `host.crypto.rsaEncryptPkcs1(publicKeyPEM, text)` | RSA PKCS#1 v1.5, in base64, for the same; the key is a `PUBLIC KEY` or `RSA PUBLIC KEY` PEM. From MyGo Music 0.2.0 |
 | `host.openURL(url)` | opens a web page in the listener's browser |
 | `host.signInPrompt({qr, text})` | what the sign-in window shows while `signIn` goes on: a QR code to scan, and what to do |
 | `host.waitForRedirect({port, path, timeout, page})` | the end of a browser sign-in: listens on `127.0.0.1` and answers the query it's redirected back with. Needs the network permission |

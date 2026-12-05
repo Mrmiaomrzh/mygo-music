@@ -54,12 +54,13 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	win   *mygo.Window
-	notch *notch
-	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
-	art   *artCache
-	pl    *player.Player
-	pal   palette
+	win     *mygo.Window
+	notch   *notch
+	desktop *desktopLyrics
+	tray    *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	art     *artCache
+	pl      *player.Player
+	pal     palette
 
 	// libs are the sources, the built-in one first, and what the app has of
 	// each. The active one's is embedded: a.mine is what the active source
@@ -187,6 +188,9 @@ func (a *app) post(fn func()) {
 	}
 	a.win.Update(func() {
 		fn()
+		if a.desktop != nil {
+			a.desktop.sync()
+		}
 		a.redraw()
 	})
 }
@@ -200,6 +204,9 @@ func (a *app) redraw() {
 	}
 	if a.settingsWin != nil {
 		a.settingsWin.Invalidate()
+	}
+	if a.desktop != nil && a.desktop.win != nil && a.desktop.win.IsVisible() {
+		a.desktop.win.Invalidate()
 	}
 }
 
@@ -339,6 +346,7 @@ func Run() error {
 	a.useUpdater(i18n.Resolve(loadSettings().Language, systemLanguages()))
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
+		a.settings.loadFont()
 		a.settings.applyAppearance()
 		i18n.SetLanguage(i18n.Resolve(a.settings.Language, systemLanguages()))
 		a.npPane = a.lyricsPaneChosen()
@@ -379,6 +387,7 @@ func Run() error {
 			BackgroundColor:      "light-dark(#ffffff, #141416)",
 			Content:              ui.View(a.view),
 		})
+		a.desktop = newDesktopLyrics(a)
 		a.setMenu()
 		a.boot()
 		// The notch player is macOS's, over its menu bar: elsewhere it would

@@ -590,7 +590,12 @@ export async function suggest() {
 func TestCrypto(t *testing.T) {
 	p := load(t, plain, `
 export function suggest() {
-  return [host.crypto.md5("abc"), host.crypto.aesEcbEncrypt("0123456789abcdef", "hello")];
+  return [
+    host.crypto.md5("abc"),
+    host.crypto.aesEcbEncrypt("0123456789abcdef", "hello"),
+    host.crypto.aesCbcEncrypt("0123456789abcdef", "hello", "abcdef0123456789"),
+    host.crypto.aesCbcEncrypt("0123456789abcdef", "hello", "abcdef0123456789", "hex"),
+  ];
 }`)
 	got, err := p.Suggest("")
 	if err != nil {
@@ -605,6 +610,12 @@ export function suggest() {
 	block.Encrypt(out, want)
 	if got[1] != hex.EncodeToString(out) {
 		t.Errorf("aes: %s, want %x", got[1], out)
+	}
+	if got[2] != "/8uAvsJDf8LjCw7wqOxbZA==" {
+		t.Errorf("aes-cbc base64: %s", got[2])
+	}
+	if got[3] != "ffcb80bec2437fc2e30b0ef0a8ec5b64" {
+		t.Errorf("aes-cbc hex: %s", got[3])
 	}
 }
 

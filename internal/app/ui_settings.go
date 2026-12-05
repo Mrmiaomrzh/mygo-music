@@ -70,6 +70,9 @@ func (a *app) changed() {
 	if a.notch != nil {
 		a.notch.setEnabled(a.settings.Notch)
 	}
+	if a.desktop != nil {
+		a.desktop.apply()
+	}
 	a.redraw()
 }
 
@@ -145,6 +148,7 @@ func (a *app) settingsView(c *ui.Context) {
 	t := *c.Theme()
 	p := paletteFor(&t)
 	useAccent(&t, p)
+	t.Font = a.settings.FontFamily
 	c.SetTheme(&t)
 	c.Root().Background(p.bg)
 	c.OnShortcut(ui.Cmd, ui.KeyW, func() { a.settingsWin.Close() })
@@ -350,6 +354,49 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				a.changed()
 			}
 		})
+		row(T("Text Size"), T("How large the app's text and controls show"), func() {
+			labels := make([]string, len(uiScales))
+			at := 0
+			for i, sc := range uiScales {
+				labels[i] = sc.label
+				if sc.scale == s.UIScale {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "ui-scale", T("Text Size"), labels, at); ok {
+				s.UIScale = uiScales[i].scale
+				a.changed()
+			}
+		})
+		row(T("Font"), T("The typeface of the app's text, from this computer or a file you import"), func() {
+			system := T("System")
+			names := []string{system}
+			chosen := system
+			if s.FontFamily != "" {
+				chosen = s.FontFamily
+			}
+			for _, family := range ui.FontFamilies() {
+				names = append(names, family.Name)
+			}
+			// A family whose font is gone still shows, so the setting says
+			// what it asks for.
+			if s.FontFamily != "" && !slices.Contains(names, s.FontFamily) {
+				names = append(names, s.FontFamily)
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Select(c.Key("font-family"), &chosen, names).Label(T("Font")).Width(180).Changed() {
+					if chosen == system {
+						s.FontFamily = ""
+					} else {
+						s.FontFamily = chosen
+					}
+					a.changed()
+				}
+				if ui.Button(c.Key("import-font"), T("Import")).Height(28).PaddingX(12).Radius(7).Clicked() {
+					pickFont(a, a.importFont)
+				}
+			})
+		})
 		row(T("Now Playing Style"), T("Show the song playing as its cover, or as a record or a cassette turning as it plays"), func() {
 			labels := make([]string, len(playerStyles))
 			at := 0
@@ -406,6 +453,139 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 			})
 		})
 	}
+
+	add("desktop-lyrics", T("Desktop Lyrics"), iconLyrics, func(row settingsRow, block settingsBlock) {
+		row(T("Show Desktop Lyrics"), T("Show the lyrics of the song playing over other apps, on top of the desktop"), func() {
+			if ui.Switch(c.Key("desktop-lyrics"), &s.DesktopLyrics).Label(T("Show Desktop Lyrics")).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Lock Desktop Lyrics"), T("Let clicks pass through them, so they don't get in the way of what's under them"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-locked"), &s.DesktopLyricsLocked).Label(T("Lock Desktop Lyrics")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Font"), T("The typeface of the lyrics, from the app's own or another"), func() {
+			appFont := T("App Font")
+			names := []string{appFont}
+			chosen := appFont
+			if s.DesktopLyricsFont != "" {
+				chosen = s.DesktopLyricsFont
+			}
+			for _, family := range ui.FontFamilies() {
+				names = append(names, family.Name)
+			}
+			if s.DesktopLyricsFont != "" && !slices.Contains(names, s.DesktopLyricsFont) {
+				names = append(names, s.DesktopLyricsFont)
+			}
+			if ui.Select(c.Key("desktop-lyrics-font"), &chosen, names).Label(T("Font")).Width(180).Disabled(!s.DesktopLyrics).Changed() {
+				if chosen == appFont {
+					s.DesktopLyricsFont = ""
+				} else {
+					s.DesktopLyricsFont = chosen
+				}
+				a.changed()
+			}
+		})
+		row(T("Text Size"), T("How large the lyrics show"), func() {
+			labels := make([]string, len(desktopSizes))
+			at := 3
+			for i, sz := range desktopSizes {
+				labels[i] = sz.label
+				if sz.size == s.DesktopLyricsSize {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "desktop-lyrics-size", T("Text Size"), labels, at); ok {
+				s.DesktopLyricsSize = desktopSizes[i].size
+				a.changed()
+			}
+		})
+		row(T("Width"), T("How wide the lyrics show"), func() {
+			labels := []string{"720", "900", "1200"}
+			at := 1
+			for i, w := range []float64{720, 900, 1200} {
+				if w == s.DesktopLyricsWidth {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "desktop-lyrics-width", T("Width"), labels, at); ok {
+				s.DesktopLyricsWidth = []float64{720, 900, 1200}[i]
+				a.changed()
+			}
+		})
+		row(T("Color"), T("The color of the lyrics"), func() {
+			labels := make([]string, len(desktopColors))
+			at := 0
+			for i, col := range desktopColors {
+				labels[i] = col.label
+				if col.value == s.DesktopLyricsColor {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "desktop-lyrics-color", T("Color"), labels, at); ok {
+				s.DesktopLyricsColor = desktopColors[i].value
+				a.changed()
+			}
+		})
+		row(T("Backdrop"), T("A dark band behind the lyrics, so they stay readable over a bright wallpaper"), func() {
+			labels := []string{T("Off"), T("Light"), T("Dark")}
+			values := []float64{0, 0.28, 0.5}
+			at := 0
+			for i, v := range values {
+				if v == s.DesktopLyricsBackdrop {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "desktop-lyrics-backdrop", T("Backdrop"), labels, at); ok {
+				s.DesktopLyricsBackdrop = values[i]
+				a.changed()
+			}
+		})
+		row(T("Alignment"), "", func() {
+			labels := []string{T("Left"), T("Center"), T("Right")}
+			at := 1
+			for i, v := range []string{"left", "center", "right"} {
+				if v == s.DesktopLyricsAlign {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "desktop-lyrics-align", T("Alignment"), labels, at); ok {
+				s.DesktopLyricsAlign = []string{"left", "center", "right"}[i]
+				a.changed()
+			}
+		})
+		row(T("Outline"), T("Draw an outline around the lyrics"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-stroke"), &s.DesktopLyricsStroke).Label(T("Outline")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Shadow"), T("Draw a shadow under the lyrics"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-shadow"), &s.DesktopLyricsShadow).Label(T("Shadow")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Show Translation"), T("Show the translation of the line sung, under it"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-translation"), &s.DesktopLyricsTranslation).Label(T("Show Translation")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Show the Next Line"), T("Show the line after the one sung, smaller"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-next"), &s.DesktopLyricsNext).Label(T("Show the Next Line")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Light Up Word by Word"), T("Light the line sung word by word, when its lyrics have the timing"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-karaoke"), &s.DesktopLyricsKaraoke).Label(T("Light Up Word by Word")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+		row(T("Keep Them While Paused"), T("Leave the lyrics showing while the song is paused"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-paused"), &s.DesktopLyricsKeepPaused).Label(T("Keep Them While Paused")).Disabled(!s.DesktopLyrics).Changed() {
+				a.changed()
+			}
+		})
+	})
 
 	add("playback", T("Playback"), iconVolume, func(row settingsRow, block settingsBlock) {
 		row(T("Quality"), T("What's asked of plugins that have a choice, from the next song on"), func() {
