@@ -9,7 +9,7 @@ A native desktop music player written in Go with [MyGo](https://github.com/egois
 - Now Playing with lyric stage styles, cover wall, queue, shuffle and repeat
 - Text size, and the font of the app's text, including fonts you import
 - Notch player on macOS, tray, media keys
-- Audio cache, fades on pause and seek, loudness normalization
+- Audio cache, fades on pause and seek, loudness normalization from a source's measurement or measured as each song plays
 - Session restore
 - Podcast captions, written down on the device as episodes play
 - English and Simplified Chinese

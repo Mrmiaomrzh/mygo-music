@@ -107,8 +107,11 @@ type settings struct {
 	// Volume is where the volume was left, from 0 to 1.
 	Volume float64 `json:"volume"`
 	// Normalize evens out the loudness of tracks, by what their source
-	// measured of each.
+	// measured of each, or as measured here.
 	Normalize bool `json:"normalize"`
+	// Loudness says where the measurement comes from: "source", "analyze",
+	// or "hybrid" for the source's, or else measuring here.
+	Loudness string `json:"loudness,omitempty"`
 	// HotComments shows a song's top comments in its quiet parts, in place of
 	// the lyrics (quietComment), for a source with comments: the listener
 	// turns it on.
@@ -132,7 +135,7 @@ type settings struct {
 func defaultSettings() settings {
 	return settings{
 		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", UIScale: 1,
-		Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048,
+		Volume: 0.8, Normalize: true, Loudness: "source", AppIcon: "dock-and-menubar", CacheMB: 2048,
 		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsColor: "#ffffff",
 		DesktopLyricsStroke: true, DesktopLyricsShadow: true, DesktopLyricsTranslation: true,
 		DesktopLyricsNext: true, DesktopLyricsKeepPaused: true, DesktopLyricsAlign: "center",

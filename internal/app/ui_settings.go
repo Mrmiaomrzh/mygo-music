@@ -609,9 +609,24 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				}
 			})
 		}
-		row(T("Even Out Loudness"), T("Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other"), func() {
+		row(T("Even Out Loudness"), T("Keep songs at the same loudness, by what their source measured or as measured here"), func() {
 			if ui.Switch(c.Key("normalize"), &s.Normalize).Label(T("Even Out Loudness")).Changed() {
-				a.pl.SetVolume(a.volume)
+				a.pl.RefreshGain()
+				a.changed()
+			}
+		})
+		row(T("Loudness Measurement"), T("Where the loudness comes from: the source, measuring here as it plays, or the source's and measuring here when it has none"), func() {
+			labels := []string{T("From the Source"), T("Measure Here"), T("Source, Then Measure")}
+			values := []string{"source", "analyze", "hybrid"}
+			at := 0
+			for i, v := range values {
+				if v == s.Loudness {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "loudness", T("Loudness Measurement"), labels, at); ok {
+				s.Loudness = values[i]
+				a.pl.RefreshGain()
 				a.changed()
 			}
 		})

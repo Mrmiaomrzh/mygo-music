@@ -676,6 +676,7 @@ type spectrum struct {
 	window [fftSize]float32
 	acc    []float32 // mono samples of the chunk being filled
 	accAt  int64     // its first frame
+	loud   *loudness // how loud what it decodes is, by EBU R128
 	edges  [Bands + 1]int
 	fft    []complex128
 }
@@ -688,7 +689,7 @@ type measured struct {
 
 func newSpectrum(rate int) *spectrum {
 	n := max(16, int(int64(rate)*int64(spectrumKeep/time.Second)/fftSize)+1)
-	s := &spectrum{rate: rate, ring: make([]measured, n), accAt: -1}
+	s := &spectrum{rate: rate, ring: make([]measured, n), accAt: -1, loud: newLoudness(rate)}
 	for i := range s.ring {
 		s.ring[i].chunk = -1
 	}
@@ -716,6 +717,7 @@ func (s *spectrum) feed(at int64, stereo []float32) {
 	}
 	if s.accAt < 0 || at != s.accAt+int64(len(s.acc)) {
 		// The start, or a seek: begin a chunk at a chunk's boundary.
+		s.loud.seek()
 		s.acc = s.acc[:0]
 		skip := (fftSize - at%fftSize) % fftSize
 		if int(skip)*2 >= len(stereo) {
@@ -726,6 +728,7 @@ func (s *spectrum) feed(at int64, stereo []float32) {
 		at += skip
 		s.accAt = at
 	}
+	s.loud.feed(stereo)
 	for i := 0; i+1 < len(stereo); i += 2 {
 		s.acc = append(s.acc, (stereo[i]+stereo[i+1])/2)
 		if len(s.acc) == fftSize {
@@ -734,6 +737,15 @@ func (s *spectrum) feed(at int64, stereo []float32) {
 			s.acc = s.acc[:0]
 		}
 	}
+}
+
+// measure returns how loud what it decoded is, in LUFS and as a sample
+// peak, once enough of it has come.
+func (s *spectrum) measure() (lufs, peak float64, ok bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	return s.loud.integrated()
 }
 
 func (s *spectrum) analyze(chunk int64) {

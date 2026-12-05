@@ -1160,7 +1160,7 @@ func TestSettingsFoundControlWorks(t *testing.T) {
 	was := a.settings.Normalize
 	// The row's title is labelled as its switch is: click the switch, at its end.
 	top, ok1 := tt.Find("Even Out Loudness")
-	bottom, ok2 := tt.Find("Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other")
+	bottom, ok2 := tt.Find("Keep songs at the same loudness, by what their source measured or as measured here")
 	if !ok1 || !ok2 {
 		t.Fatalf("not found: %q", tt.Texts())
 	}
