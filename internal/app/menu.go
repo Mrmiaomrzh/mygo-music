@@ -72,6 +72,8 @@ func (a *app) setMenu() {
 			mygo.Separator(),
 			{Label: a.desktopLyricsLabel(), Accelerator: "CmdOrCtrl+Shift+L", Click: run(func() { a.desktop.toggleEnabled() })},
 			{Label: a.desktopLyricsLockLabel(), Accelerator: "CmdOrCtrl+Shift+K", Click: run(func() { a.desktop.toggleLocked() })},
+			mygo.Separator(),
+			{Label: T("Listen Together…"), Click: run(a.openTogether)},
 		}},
 		{Label: T("Window"), Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleMinimize, Label: T("Minimize")},

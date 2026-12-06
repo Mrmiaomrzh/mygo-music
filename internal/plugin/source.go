@@ -336,9 +336,67 @@ func (p *Plugin) RemoteUse(deviceID string) error {
 	return p.call("remoteUse", map[string]string{"deviceId": deviceID}, nil)
 }
 
+func (p *Plugin) TogetherCreate() (*music.TogetherRoom, error) {
+	var room music.TogetherRoom
+	if err := p.call("togetherCreate", nil, &room); err != nil {
+		return nil, err
+	}
+	return &room, nil
+}
+
+func (p *Plugin) TogetherJoin(invite string) (*music.TogetherRoom, error) {
+	var room music.TogetherRoom
+	if err := p.call("togetherJoin", map[string]string{"invite": invite}, &room); err != nil {
+		return nil, err
+	}
+	return &room, nil
+}
+
+func (p *Plugin) TogetherLeave(roomID string) error {
+	return p.call("togetherLeave", map[string]string{"roomId": roomID}, nil)
+}
+
+func (p *Plugin) TogetherStatus() (*music.TogetherRoom, error) {
+	var room *music.TogetherRoom
+	if err := p.call("togetherStatus", nil, &room); err != nil {
+		return nil, err
+	}
+	return room, nil
+}
+
+func (p *Plugin) TogetherSync(roomID string) (*music.TogetherSync, error) {
+	var sync music.TogetherSync
+	if err := p.call("togetherSync", map[string]string{"roomId": roomID}, &sync); err != nil {
+		return nil, err
+	}
+	p.stamp(sync.Tracks)
+	return &sync, nil
+}
+
+func (p *Plugin) TogetherReport(roomID string, command music.TogetherCommand) error {
+	return p.call("togetherReport", map[string]any{
+		"roomId": roomID, "type": command.Type, "playStatus": command.PlayStatus,
+		"progress": command.Progress, "targetSongId": command.TargetSongID,
+		"clientSeq": command.ClientSeq,
+	}, nil)
+}
+
+func (p *Plugin) TogetherPlaylist(roomID string, version int64, trackIDs []string) error {
+	return p.call("togetherPlaylist", map[string]any{
+		"roomId": roomID, "version": version, "trackIds": trackIDs,
+	}, nil)
+}
+
+func (p *Plugin) TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error {
+	return p.call("togetherHeartbeat", map[string]any{
+		"roomId": roomID, "songId": songID, "playStatus": playStatus, "progress": progress,
+	}, nil)
+}
+
 var (
-	_ music.Source   = (*Plugin)(nil)
-	_ music.Recorder = (*Plugin)(nil)
+	_ music.Source         = (*Plugin)(nil)
+	_ music.Recorder       = (*Plugin)(nil)
+	_ music.TogetherSource = (*Plugin)(nil)
 )
 
 // hasHeader reports whether headers has name, in any case.

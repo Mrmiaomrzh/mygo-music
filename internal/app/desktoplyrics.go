@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"time"
@@ -17,31 +18,44 @@ import (
 // and the line after it. Unlocked, the pointer can drag it and its toolbar
 // shows; locked, clicks go through to what is under it.
 type desktopLyrics struct {
-	a   *app
-	win *mygo.Window
+	a        *app
+	win      *mygo.Window
+	saveSize *time.Timer
 }
 
 const (
-	desktopLyricsHeight = 160
-	desktopLyricsMinW   = 480
+	desktopLyricsDefaultW = 900
+	desktopLyricsDefaultH = 160
+	desktopLyricsMinW     = 480
+	desktopLyricsMinH     = 120
+	desktopLyricsMaxW     = 3840
+	desktopLyricsMaxH     = 2160
 )
+
+func desktopLyricsWindowSize(s *settings) (int, int) {
+	w := s.DesktopLyricsWidth
+	if w <= 0 {
+		w = desktopLyricsDefaultW
+	}
+	h := s.DesktopLyricsHeight
+	if h <= 0 {
+		h = desktopLyricsDefaultH
+	}
+	return int(clampFloat(w, desktopLyricsMinW, desktopLyricsMaxW)), int(clampFloat(h, desktopLyricsMinH, desktopLyricsMaxH))
+}
 
 // newDesktopLyrics makes the desktop lyrics window, hidden until a song
 // plays with them on.
 func newDesktopLyrics(a *app) *desktopLyrics {
 	d := &desktopLyrics{a: a}
-	w := int(a.settings.DesktopLyricsWidth)
-	if w < desktopLyricsMinW {
-		w = 900
-	}
-	x, y := d.defaultPlace(w)
+	w, h := desktopLyricsWindowSize(&a.settings)
+	x, y := d.defaultPlace(w, h)
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:         T("Desktop Lyrics"),
 		Hidden:        true,
 		Frameless:     true,
 		Transparent:   true,
 		DisableShadow: true,
-		DisableResize: true,
 		AlwaysOnTop:   true,
 		SkipTaskbar:   true,
 		Panel:         runtime.GOOS == "darwin",
@@ -49,7 +63,7 @@ func newDesktopLyrics(a *app) *desktopLyrics {
 		X:             x,
 		Y:             y,
 		Width:         w,
-		Height:        desktopLyricsHeight,
+		Height:        h,
 		Content:       ui.View(d.view),
 	})
 	d.win.OnClose(func(e *mygo.CloseEvent) {
@@ -59,6 +73,10 @@ func newDesktopLyrics(a *app) *desktopLyrics {
 		e.PreventDefault()
 		d.setEnabled(false)
 	})
+	d.win.SetMinimumSize(desktopLyricsMinW, desktopLyricsMinH)
+	d.win.SetMaximumSize(desktopLyricsMaxW, desktopLyricsMaxH)
+	d.win.OnResize(d.resized)
+	stripDesktopLyricsFrame(d.win)
 	d.win.SetIgnoreMouseEvents(true)
 	mygo.Screen.OnDisplaysChanged(func() {
 		d.ensureVisible()
@@ -68,13 +86,43 @@ func newDesktopLyrics(a *app) *desktopLyrics {
 	return d
 }
 
+func (d *desktopLyrics) resized() {
+	if d == nil || d.win == nil {
+		return
+	}
+	w, h := d.win.Size()
+	w = int(clampFloat(float64(w), desktopLyricsMinW, desktopLyricsMaxW))
+	h = int(clampFloat(float64(h), desktopLyricsMinH, desktopLyricsMaxH))
+	s := &d.a.settings
+	if s.DesktopLyricsWidth == float64(w) && s.DesktopLyricsHeight == float64(h) {
+		return
+	}
+	s.DesktopLyricsWidth, s.DesktopLyricsHeight = float64(w), float64(h)
+	d.win.Invalidate()
+	d.keepSizeSoon()
+}
+
+func (d *desktopLyrics) keepSizeSoon() {
+	if d.saveSize != nil {
+		d.saveSize.Stop()
+	}
+	d.saveSize = time.AfterFunc(400*time.Millisecond, func() {
+		d.a.post(func() {
+			d.saveSize = nil
+			if !d.a.quitting {
+				d.a.settings.save()
+			}
+		})
+	})
+}
+
 // defaultPlace is where the desktop lyrics first show: near the bottom of
 // the display with the menu bar, centered.
-func (d *desktopLyrics) defaultPlace(w int) (int, int) {
+func (d *desktopLyrics) defaultPlace(w, h int) (int, int) {
 	disp := mygo.Screen.PrimaryDisplay()
 	area := disp.WorkArea
 	x := area.X + (area.Width-w)/2
-	y := area.Y + area.Height - desktopLyricsHeight - 72
+	y := area.Y + area.Height - h - 72
 	return x, y
 }
 
@@ -91,7 +139,7 @@ func (d *desktopLyrics) ensureVisible() {
 			return
 		}
 	}
-	x, y := d.defaultPlace(b.Width)
+	x, y := d.defaultPlace(b.Width, b.Height)
 	d.win.SetPosition(x, y)
 }
 
@@ -102,13 +150,10 @@ func (d *desktopLyrics) apply() {
 		return
 	}
 	s := &d.a.settings
-	w := int(s.DesktopLyricsWidth)
-	if w < desktopLyricsMinW {
-		w = 900
-	}
+	w, h := desktopLyricsWindowSize(s)
 	b := d.win.Bounds()
-	if b.Width != w || b.Height != desktopLyricsHeight {
-		d.win.SetSize(w, desktopLyricsHeight)
+	if b.Width != w || b.Height != h {
+		d.win.SetSize(w, h)
 	}
 	d.win.SetIgnoreMouseEvents(s.DesktopLyricsLocked)
 	d.sync()
@@ -212,6 +257,7 @@ func (a *app) refreshDesktopMenus() {
 	}
 	a.setMenu()
 	a.refreshTray()
+	a.redraw()
 }
 
 // view draws the desktop lyrics: the line sung, its translation, and the
@@ -224,7 +270,7 @@ func (d *desktopLyrics) view(c *ui.Context) {
 	col := desktopColor(s.DesktopLyricsColor)
 	align, textAlign := desktopAlign(s.DesktopLyricsAlign)
 
-	root := ui.Box(c).Fill().Background(ui.Transparent)
+	root := c.Root().Background(ui.Transparent)
 	root.Children(func() {
 		if s.DesktopLyricsBackdrop > 0 {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
@@ -282,31 +328,81 @@ func (d *desktopLyrics) line(c *ui.Context, snap lyrics.Snapshot, col ui.Color, 
 	size := desktopSize(s.DesktopLyricsSize)
 	font := d.font()
 	lang := lyrics.Lang([]lyrics.Line{snap.Current})
-	if s.DesktopLyricsKaraoke && len(snap.Words) > 0 {
-		e := ui.RichText(c).Lang(lang).Font(font).FontSize(size).FontWeight(800).LineHeight(1.2).
-			TextAlign(textAlign).Width(d.textWidth())
-		d.effects(e, col)
-		e.Children(func() {
-			for wi, w := range snap.Current.Words {
-				ui.Text(c.Key(wi), w.Text).TextColor(col.Alpha(float32(0.34 + 0.66*snap.Words[wi])))
-			}
-		})
+	if s.DesktopLyricsKaraoke && len(snap.Current.Words) > 0 {
+		d.karaokeLine(c, snap, lang, font, size, col, textAlign)
 		return
 	}
+	alpha := float32(1)
 	c1 := col
 	if snap.Index < 0 {
-		c1 = col.Alpha(0.45)
+		alpha, c1 = 0.45, col.Alpha(0.45)
+	}
+	if s.DesktopLyricsGradient {
+		d.gradientLine(c, snap.Current.Text, lang, size, 800, col, textAlign, alpha, false)
+		return
 	}
 	e := ui.Text(c, snap.Current.Text).Lang(lang).Font(font).FontSize(size).FontWeight(800).
 		LineHeight(1.2).TextColor(c1).TextAlign(textAlign).Width(d.textWidth())
 	d.effects(e, col)
 }
 
+func (d *desktopLyrics) karaokeLine(c *ui.Context, snap lyrics.Snapshot, lang, font string, size float32, col ui.Color, textAlign ui.Align) {
+	s := &d.a.settings
+	if s.DesktopLyricsGradient {
+		total := 0
+		for _, w := range snap.Current.Words {
+			total += len([]rune(w.Text))
+		}
+		if total == 0 {
+			total = 1
+		}
+		var spans []ui.Span
+		at := 0
+		for wi, w := range snap.Current.Words {
+			lit := float32(0.34 + 0.66*snap.Words[wi])
+			for _, r := range w.Text {
+				spans = append(spans, ui.Span{Text: string(r), Color: d.gradientColor(col, at, total).Alpha(lit)})
+				at++
+			}
+		}
+		e := ui.RichText(c, spans...).Lang(lang).Font(font).FontSize(size).FontWeight(800).LineHeight(1.2).
+			TextAlign(textAlign).Width(d.textWidth())
+		d.effects(e, col)
+		return
+	}
+	e := ui.RichText(c).Lang(lang).Font(font).FontSize(size).FontWeight(800).LineHeight(1.2).
+		TextAlign(textAlign).Width(d.textWidth())
+	d.effects(e, col)
+	e.Children(func() {
+		for wi, w := range snap.Current.Words {
+			ui.Text(c.Key(wi), w.Text).TextColor(col.Alpha(float32(0.34 + 0.66*snap.Words[wi])))
+		}
+	})
+}
+
+func (d *desktopLyrics) gradientLine(c *ui.Context, text, lang string, size float32, weight int, col ui.Color, textAlign ui.Align, alpha float32, single bool) {
+	runes := []rune(text)
+	spans := make([]ui.Span, len(runes))
+	for i, r := range runes {
+		spans[i] = ui.Span{Text: string(r), Color: d.gradientColor(col, i, len(runes)).Alpha(alpha)}
+	}
+	e := ui.RichText(c, spans...).Lang(lang).Font(d.font()).FontSize(size).FontWeight(weight).LineHeight(1.2).
+		TextAlign(textAlign).Width(d.textWidth())
+	if single {
+		e = e.SingleLine()
+	}
+	d.effects(e, col)
+}
+
 // trackLine shows the song and who sings it, when there are no lyrics.
 func (d *desktopLyrics) trackLine(c *ui.Context, tr *music.Track, col ui.Color, align ui.Align) {
-	e := ui.Text(c, tr.Name).Font(d.font()).FontSize(desktopSize(d.a.settings.DesktopLyricsSize)).FontWeight(700).
-		TextColor(col).Width(d.textWidth()).SingleLine()
-	d.effects(e, col)
+	if d.a.settings.DesktopLyricsGradient {
+		d.gradientLine(c, tr.Name, lyrics.Lang([]lyrics.Line{{Text: tr.Name}}), desktopSize(d.a.settings.DesktopLyricsSize), 700, col, align, 1, true)
+	} else {
+		e := ui.Text(c, tr.Name).Font(d.font()).FontSize(desktopSize(d.a.settings.DesktopLyricsSize)).FontWeight(700).
+			TextColor(col).Width(d.textWidth()).SingleLine()
+		d.effects(e, col)
+	}
 	if who := tr.ArtistNames(); who != "" {
 		d.small(c, who, desktopTranslationSize, 0.55, col, ui.Center)
 	}
@@ -314,6 +410,10 @@ func (d *desktopLyrics) trackLine(c *ui.Context, tr *music.Track, col ui.Color, 
 
 // small is a line of the desktop lyrics under the one sung.
 func (d *desktopLyrics) small(c *ui.Context, text string, size float32, alpha float32, col ui.Color, textAlign ui.Align) {
+	if d.a.settings.DesktopLyricsGradient {
+		d.gradientLine(c, text, lyrics.Lang([]lyrics.Line{{Text: text}}), size, 600, col, textAlign, alpha, true)
+		return
+	}
 	e := ui.Text(c, text).Font(d.font()).FontSize(size).FontWeight(600).
 		TextColor(col.Alpha(alpha)).TextAlign(textAlign).Width(d.textWidth()).SingleLine()
 	d.effects(e, col)
@@ -342,10 +442,7 @@ func (d *desktopLyrics) font() string {
 
 // textWidth is the room a line has in the window.
 func (d *desktopLyrics) textWidth() float32 {
-	w := int(d.a.settings.DesktopLyricsWidth)
-	if w < desktopLyricsMinW {
-		w = 900
-	}
+	w, _ := desktopLyricsWindowSize(&d.a.settings)
 	return float32(w - 56)
 }
 
@@ -425,6 +522,35 @@ func desktopColor(v string) ui.Color {
 		return ui.Hex(v)
 	}
 	return ui.Hex("#ffffff")
+}
+
+func desktopColor2(v string) ui.Color {
+	if hexColor(v) {
+		return ui.Hex(v)
+	}
+	return ui.Hex("#7ee0ff")
+}
+
+func colorHex(c ui.Color) string {
+	if c.A == 255 {
+		return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+	}
+	return fmt.Sprintf("#%02x%02x%02x%02x", c.R, c.G, c.B, c.A)
+}
+
+func (d *desktopLyrics) gradientColor(col ui.Color, at, n int) ui.Color {
+	if !d.a.settings.DesktopLyricsGradient {
+		return col
+	}
+	return desktopGradientColor(col, desktopColor2(d.a.settings.DesktopLyricsColor2), at, n)
+}
+
+func desktopGradientColor(from, to ui.Color, at, n int) ui.Color {
+	if n <= 1 {
+		return from
+	}
+	t := clampFloat(float64(at)/float64(n-1), 0, 1)
+	return from.MixOklab(to, float32(t))
 }
 
 func hexColor(v string) bool {

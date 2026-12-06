@@ -1,0 +1,575 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"mygo-music/internal/music"
+)
+
+type togetherState struct {
+	a *app
+
+	room     *music.TogetherRoom
+	playlist []music.Track
+	invite   string
+	busy     bool
+	err      string
+	notice   string
+
+	host bool
+	myID string
+
+	gen int
+
+	lastSync, lastBeat, lastStatus time.Time
+	syncing                        bool
+	beating                        bool
+	statusing                      bool
+	reporting                      bool
+	publishing                     bool
+
+	lastSeq   int64
+	missing   int
+	lastTrack string
+	lastPlay  bool
+	lastPos   time.Duration
+	lastQueue string
+
+	version   int64
+	clientSeq int64
+
+	suppressUntil time.Time
+	pending       *togetherPending
+	pendingSince  time.Time
+}
+
+type togetherPending struct {
+	trackID  string
+	progress time.Duration
+	playing  bool
+}
+
+func newTogether(a *app) *togetherState { return &togetherState{a: a} }
+
+func (t *togetherState) source() music.TogetherSource {
+	if t == nil || t.a == nil || t.a.library == nil {
+		return nil
+	}
+	src, _ := t.a.library.src.(music.TogetherSource)
+	return src
+}
+
+func (t *togetherState) active() bool { return t != nil && t.room != nil }
+
+func (t *togetherState) setErr(err error) {
+	t.notice = ""
+	if err == nil {
+		t.err = ""
+	} else {
+		t.err = err.Error()
+	}
+	t.busy = false
+	t.a.redraw()
+}
+
+func (t *togetherState) accountID() string {
+	if t.a == nil || t.a.library == nil || t.a.library.account == nil {
+		return ""
+	}
+	return t.a.library.account.ID
+}
+
+func (t *togetherState) copyInvite() {
+	if t == nil {
+		return
+	}
+	if err := copyText(t.inviteLink()); err != nil {
+		t.err, t.notice = err.Error(), ""
+	} else {
+		t.err, t.notice = "", T("Invite link copied")
+	}
+	t.a.redraw()
+}
+
+func (t *togetherState) create() {
+	if t == nil || t.busy || t.room != nil {
+		return
+	}
+	src := t.source()
+	if src == nil {
+		t.err = T("The source playing doesn't do Listen Together")
+		t.a.redraw()
+		return
+	}
+	t.busy, t.err = true, ""
+	t.a.redraw()
+	myID := t.accountID()
+	gen := t.gen
+	go func() {
+		room, err := src.TogetherCreate()
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			if err != nil {
+				t.setErr(err)
+				return
+			}
+			if room == nil {
+				t.setErr(errors.New(T("NetEase didn't return a Listen Together room")))
+				return
+			}
+			t.begin(room, true, myID)
+		})
+	}()
+}
+
+func (t *togetherState) join(invite string) {
+	if t == nil || t.busy || t.room != nil {
+		return
+	}
+	invite = strings.TrimSpace(invite)
+	if invite == "" {
+		t.err = T("Paste a Listen Together invite first")
+		t.a.redraw()
+		return
+	}
+	src := t.source()
+	if src == nil {
+		t.err = T("The source playing doesn't do Listen Together")
+		t.a.redraw()
+		return
+	}
+	t.busy, t.err = true, ""
+	t.a.redraw()
+	myID := t.accountID()
+	gen := t.gen
+	go func() {
+		room, err := src.TogetherJoin(invite)
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			if err != nil {
+				t.setErr(err)
+				return
+			}
+			if room == nil {
+				t.setErr(errors.New(T("NetEase didn't return a Listen Together room")))
+				return
+			}
+			t.begin(room, false, myID)
+		})
+	}()
+}
+
+func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) {
+	t.stop()
+	t.gen++
+	t.room, t.host, t.myID = room, host, myID
+	t.playlist = nil
+	if host {
+		t.playlist = append([]music.Track(nil), t.a.pl.Queue()...)
+		t.lastQueue = queueHash(t.playlist)
+	}
+	t.err, t.busy = "", false
+	t.missing = 0
+	t.lastSeq, t.version, t.clientSeq = 0, 0, 1
+	t.lastTrack, t.lastPlay, t.lastPos = "", t.a.pl.Playing(), t.a.pl.Position()
+	t.suppressUntil, t.pending = time.Time{}, nil
+	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
+	t.a.redraw()
+	if host {
+		t.publish()
+	}
+	t.tick(t.gen)
+}
+
+func (t *togetherState) stop() {
+	t.gen++
+	t.room, t.playlist, t.pending = nil, nil, nil
+	t.notice = ""
+	t.syncing, t.beating, t.statusing, t.reporting, t.publishing = false, false, false, false, false
+}
+
+func (t *togetherState) leave() {
+	if t == nil || t.room == nil {
+		return
+	}
+	roomID := t.room.ID
+	src := t.source()
+	t.stop()
+	t.err, t.busy = "", false
+	t.a.redraw()
+	if src != nil {
+		go src.TogetherLeave(roomID)
+	}
+}
+
+func (t *togetherState) close() {
+	if t == nil || t.room == nil {
+		return
+	}
+	roomID := t.room.ID
+	src := t.source()
+	t.stop()
+	if src != nil {
+		go src.TogetherLeave(roomID)
+	}
+}
+
+func (t *togetherState) tick(gen int) {
+	if t == nil || t.a == nil || gen != t.gen || t.room == nil {
+		return
+	}
+	now := time.Now()
+	if !t.syncing && now.Sub(t.lastSync) >= 2*time.Second {
+		t.lastSync, t.syncing = now, true
+		t.poll(gen)
+	}
+	if !t.beating && now.Sub(t.lastBeat) >= 5*time.Second {
+		t.lastBeat, t.beating = now, true
+		t.heartbeat(gen)
+	}
+	if !t.statusing && now.Sub(t.lastStatus) >= 15*time.Second {
+		t.lastStatus, t.statusing = now, true
+		t.refreshRoom(gen)
+	}
+	t.monitor(now)
+	t.applyPending(now)
+	time.AfterFunc(500*time.Millisecond, func() {
+		t.a.post(func() { t.tick(gen) })
+	})
+}
+
+func (t *togetherState) poll(gen int) {
+	src, roomID := t.source(), t.room.ID
+	if src == nil {
+		t.syncing = false
+		return
+	}
+	go func() {
+		sync, err := src.TogetherSync(roomID)
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			t.syncing = false
+			if err != nil {
+				t.err = err.Error()
+				t.a.redraw()
+				return
+			}
+			t.applySync(sync)
+		})
+	}()
+}
+
+func (t *togetherState) heartbeat(gen int) {
+	src, roomID := t.source(), t.room.ID
+	if src == nil {
+		t.beating = false
+		return
+	}
+	song, playing, pos := "", t.a.pl.Playing(), t.a.pl.Position()
+	if tr := t.a.pl.Current(); tr != nil {
+		song = tr.ID
+	}
+	status := "PAUSE"
+	if playing {
+		status = "PLAY"
+	}
+	go func() {
+		err := src.TogetherHeartbeat(roomID, song, status, pos.Milliseconds())
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			t.beating = false
+			if err != nil {
+				t.err = err.Error()
+				t.a.redraw()
+			}
+		})
+	}()
+}
+
+func (t *togetherState) monitor(now time.Time) {
+	if now.Before(t.suppressUntil) || t.pending != nil {
+		return
+	}
+	var song string
+	if tr := t.a.pl.Current(); tr != nil {
+		song = tr.ID
+	}
+	playing, pos := t.a.pl.Playing(), t.a.pl.Position()
+	command := ""
+	switch {
+	case song != t.lastTrack:
+		command = "GOTO"
+	case playing != t.lastPlay:
+		if playing {
+			command = "PLAY"
+		} else {
+			command = "PAUSE"
+		}
+	case absDuration(pos-t.lastPos) > 3*time.Second:
+		command = "seek"
+	}
+	if command != "" && !t.reporting {
+		t.report(command, song, playing, pos)
+		return
+	}
+	t.lastPos = pos
+	if t.host && !t.publishing {
+		if hash := queueHash(t.a.pl.Queue()); hash != t.lastQueue {
+			t.lastQueue = hash
+			t.publish()
+		}
+	}
+}
+
+func (t *togetherState) report(command, song string, playing bool, pos time.Duration) {
+	src, roomID := t.source(), t.room.ID
+	if src == nil {
+		return
+	}
+	status := "PAUSE"
+	if playing {
+		status = "PLAY"
+	}
+	t.clientSeq++
+	seq := t.clientSeq
+	t.reporting = true
+	t.lastTrack, t.lastPlay, t.lastPos = song, playing, pos
+	gen := t.gen
+	go func() {
+		err := src.TogetherReport(roomID, music.TogetherCommand{
+			Type: command, PlayStatus: status, Progress: pos.Milliseconds(),
+			TargetSongID: song, ClientSeq: seq,
+		})
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			t.reporting = false
+			if err != nil {
+				t.err = err.Error()
+				t.a.redraw()
+			}
+		})
+	}()
+}
+
+func (t *togetherState) publish() {
+	src, roomID := t.source(), t.room.ID
+	if src == nil {
+		return
+	}
+	ids := make([]string, 0, len(t.a.pl.Queue()))
+	for _, tr := range t.a.pl.Queue() {
+		if tr.ID != "" {
+			ids = append(ids, tr.ID)
+		}
+	}
+	t.version++
+	version := t.version
+	t.publishing = true
+	gen := t.gen
+	go func() {
+		err := src.TogetherPlaylist(roomID, version, ids)
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			t.publishing = false
+			if err != nil {
+				t.err = err.Error()
+				t.a.redraw()
+			}
+		})
+	}()
+}
+
+func (t *togetherState) applySync(sync *music.TogetherSync) {
+	if sync == nil {
+		return
+	}
+	if len(sync.Tracks) > 0 {
+		t.playlist = append([]music.Track(nil), sync.Tracks...)
+	}
+	cmd := sync.Command
+	if cmd.ServerSeq != 0 && cmd.ServerSeq <= t.lastSeq {
+		return
+	}
+	if cmd.ServerSeq != 0 {
+		t.lastSeq = cmd.ServerSeq
+	}
+	if cmd.Type == "" || (t.myID != "" && cmd.UserID == t.myID) {
+		return
+	}
+	t.applyCommand(cmd)
+}
+
+func (t *togetherState) applyCommand(cmd music.TogetherCommand) {
+	now := time.Now()
+	target := cmd.TargetSongID
+	if target == "" || target == "-1" {
+		if tr := t.a.pl.Current(); tr != nil {
+			target = tr.ID
+		}
+	}
+	current := ""
+	if tr := t.a.pl.Current(); tr != nil {
+		current = tr.ID
+	}
+	if target != "" && target != current {
+		list, index := t.playlist, trackIndex(t.playlist, target)
+		if index < 0 {
+			list = t.a.pl.Queue()
+			index = trackIndex(list, target)
+		}
+		if index >= 0 {
+			t.a.pl.PlayQueue(list, index)
+			t.pending = &togetherPending{
+				trackID: target, progress: time.Duration(cmd.Progress) * time.Millisecond,
+				playing: !strings.EqualFold(cmd.PlayStatus, "PAUSE") && !strings.EqualFold(cmd.Type, "PAUSE"),
+			}
+			t.pendingSince = now
+			t.suppressUntil = now.Add(3 * time.Second)
+			return
+		}
+	}
+	t.playback(cmd, target, now)
+}
+
+func (t *togetherState) playback(cmd music.TogetherCommand, target string, now time.Time) {
+	pos := time.Duration(cmd.Progress) * time.Millisecond
+	if pos < 0 {
+		pos = 0
+	}
+	if absDuration(t.a.pl.Position()-pos) > time.Second {
+		t.a.pl.Seek(pos)
+	}
+	playing := !strings.EqualFold(cmd.PlayStatus, "PAUSE") && !strings.EqualFold(cmd.Type, "PAUSE")
+	t.a.pl.SetPlaying(playing)
+	t.lastTrack, t.lastPlay, t.lastPos = target, playing, pos
+	t.suppressUntil = now.Add(3 * time.Second)
+}
+
+func (t *togetherState) applyPending(now time.Time) {
+	if t.pending == nil {
+		return
+	}
+	tr := t.a.pl.Current()
+	if tr == nil || tr.ID != t.pending.trackID {
+		if now.Sub(t.pendingSince) > 10*time.Second {
+			t.pending = nil
+		}
+		return
+	}
+	if !t.a.pl.Ready() && now.Sub(t.pendingSince) < 8*time.Second {
+		return
+	}
+	p := t.pending
+	t.pending = nil
+	t.a.pl.Seek(p.progress)
+	t.a.pl.SetPlaying(p.playing)
+	t.lastTrack, t.lastPlay, t.lastPos = p.trackID, p.playing, p.progress
+	t.suppressUntil = now.Add(3 * time.Second)
+}
+
+func (t *togetherState) refreshRoom(gen int) {
+	src, roomID := t.source(), ""
+	if t.room != nil {
+		roomID = t.room.ID
+	}
+	if src == nil || roomID == "" || t.a.library == nil || !t.a.library.can("togetherStatus") {
+		t.statusing = false
+		return
+	}
+	go func() {
+		room, err := src.TogetherStatus()
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			t.statusing = false
+			if err != nil {
+				return
+			}
+			if room == nil || room.ID != roomID {
+				t.missing++
+				if t.missing >= 3 {
+					t.stop()
+					t.err = T("The room has ended")
+					t.a.redraw()
+				}
+				return
+			}
+			t.missing = 0
+			t.room = room
+			t.a.redraw()
+		})
+	}()
+}
+
+func (a *app) openTogether() {
+	a.openSettings()
+	a.settingsPage = "together"
+	a.redraw()
+}
+
+func (t *togetherState) memberNames() string {
+	if t == nil || t.room == nil {
+		return ""
+	}
+	names := make([]string, 0, len(t.room.Members))
+	for _, m := range t.room.Members {
+		if m.Name != "" {
+			names = append(names, m.Name)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+func (t *togetherState) inviteLink() string {
+	if t == nil || t.room == nil {
+		return ""
+	}
+	inviter := t.room.CreatorID
+	if inviter == "" {
+		inviter = t.myID
+	}
+	return fmt.Sprintf("https://st.music.163.com/listen-together/share/index.html?roomId=%s&inviterId=%s",
+		url.QueryEscape(t.room.ID), url.QueryEscape(inviter))
+}
+
+func trackIndex(tracks []music.Track, id string) int {
+	for i, tr := range tracks {
+		if tr.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func queueHash(tracks []music.Track) string {
+	var b strings.Builder
+	for _, tr := range tracks {
+		b.WriteString(tr.ID)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}

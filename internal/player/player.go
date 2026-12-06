@@ -447,6 +447,12 @@ func (p *Player) Jump(i int) {
 	}
 }
 
+func (p *Player) SetPlaying(on bool) {
+	if p.playing != on {
+		p.TogglePlay()
+	}
+}
+
 // TogglePlay pauses, fading out, or plays, fading in.
 func (p *Player) TogglePlay() {
 	if p.remote != nil && p.remote.started {

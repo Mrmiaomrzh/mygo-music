@@ -312,7 +312,16 @@ func (p *Plugin) writeJSON(name string, v any) error {
 	if err := os.WriteFile(path+".part", b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(path+".part", path)
+	return renameIntoPlace(path+".part", path)
+}
+
+func renameIntoPlace(from, to string) error {
+	err := os.Rename(from, to)
+	for i := 0; runtime.GOOS == "windows" && err != nil && i < 9; i++ {
+		time.Sleep(time.Duration(20*(i+1)) * time.Millisecond)
+		err = os.Rename(from, to)
+	}
+	return err
 }
 
 // Discover loads every plugin in the directories of dir. One that doesn't load

@@ -54,13 +54,14 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	win     *mygo.Window
-	notch   *notch
-	desktop *desktopLyrics
-	tray    *mygo.Tray // the icon in the menu bar or notification area, while it shows
-	art     *artCache
-	pl      *player.Player
-	pal     palette
+	win      *mygo.Window
+	notch    *notch
+	desktop  *desktopLyrics
+	together *togetherState
+	tray     *mygo.Tray
+	art      *artCache
+	pl       *player.Player
+	pal      palette
 
 	// libs are the sources, the built-in one first, and what the app has of
 	// each. The active one's is embedded: a.mine is what the active source
@@ -389,6 +390,7 @@ func Run() error {
 			Content:              ui.View(a.view),
 		})
 		a.desktop = newDesktopLyrics(a)
+		a.together = newTogether(a)
 		a.setMenu()
 		a.boot()
 		// The notch player is macOS's, over its menu bar: elsewhere it would
@@ -432,6 +434,9 @@ func Run() error {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		if a.together != nil {
+			a.together.close()
+		}
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.saveSession()

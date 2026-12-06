@@ -64,11 +64,12 @@ type settings struct {
 	// app's own.
 	DesktopLyricsFont string `json:"desktopLyricsFont,omitempty"`
 	// DesktopLyricsSize is their type's size, in DIPs.
-	DesktopLyricsSize float64 `json:"desktopLyricsSize"`
-	// DesktopLyricsWidth is how wide their window is, in DIPs.
-	DesktopLyricsWidth float64 `json:"desktopLyricsWidth"`
-	// DesktopLyricsColor is the color of their type, as #rrggbb.
-	DesktopLyricsColor string `json:"desktopLyricsColor,omitempty"`
+	DesktopLyricsSize     float64 `json:"desktopLyricsSize"`
+	DesktopLyricsWidth    float64 `json:"desktopLyricsWidth"`
+	DesktopLyricsHeight   float64 `json:"desktopLyricsHeight"`
+	DesktopLyricsColor    string  `json:"desktopLyricsColor,omitempty"`
+	DesktopLyricsColor2   string  `json:"desktopLyricsColor2,omitempty"`
+	DesktopLyricsGradient bool    `json:"desktopLyricsGradient"`
 	// DesktopLyricsStroke and DesktopLyricsShadow keep their type
 	// readable over any wallpaper.
 	DesktopLyricsStroke bool `json:"desktopLyricsStroke"`
@@ -136,7 +137,8 @@ func defaultSettings() settings {
 	return settings{
 		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", UIScale: 1,
 		Volume: 0.8, Normalize: true, Loudness: "source", AppIcon: "dock-and-menubar", CacheMB: 2048,
-		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsColor: "#ffffff",
+		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsHeight: 160,
+		DesktopLyricsColor: "#ffffff", DesktopLyricsColor2: "#7ee0ff",
 		DesktopLyricsStroke: true, DesktopLyricsShadow: true, DesktopLyricsTranslation: true,
 		DesktopLyricsNext: true, DesktopLyricsKeepPaused: true, DesktopLyricsAlign: "center",
 	}

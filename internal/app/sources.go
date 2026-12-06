@@ -37,6 +37,7 @@ var capabilities = []string{
 	"stations", "stationNext",
 	"comments", "likeComment", "postComment",
 	"lyrics", "stream",
+	"togetherCreate", "togetherStatus",
 }
 
 func probeCaps(src music.Source) map[string]bool {
@@ -202,6 +203,13 @@ func (a *app) startLibrary(lib *library) {
 func (a *app) activate(lib *library) {
 	if lib == a.library {
 		return
+	}
+	if a.together != nil {
+		if a.together.active() {
+			a.together.leave()
+		} else {
+			a.together.stop()
+		}
 	}
 	a.library = lib
 	a.settings.Source = lib.id

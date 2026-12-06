@@ -501,30 +501,50 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				a.changed()
 			}
 		})
-		row(T("Width"), T("How wide the lyrics show"), func() {
-			labels := []string{"720", "900", "1200"}
-			at := 1
-			for i, w := range []float64{720, 900, 1200} {
-				if w == s.DesktopLyricsWidth {
-					at = i
+		row(T("Window Size"), T("Drag the edges of the box to resize it, or set its size here"), func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if ui.NumberInput(c.Key("desktop-lyrics-width"), &s.DesktopLyricsWidth, desktopLyricsMinW, desktopLyricsMaxW, 10).
+					Label(T("Width")).Width(142).Changed() {
+					a.changed()
 				}
-			}
-			if i, ok := choice(c, "desktop-lyrics-width", T("Width"), labels, at); ok {
-				s.DesktopLyricsWidth = []float64{720, 900, 1200}[i]
+				ui.Text(c, "×").FontSize(12).TextColor(p.muted)
+				if ui.NumberInput(c.Key("desktop-lyrics-height"), &s.DesktopLyricsHeight, desktopLyricsMinH, desktopLyricsMaxH, 10).
+					Label(T("Height")).Width(142).Changed() {
+					a.changed()
+				}
+			})
+		})
+		row(T("Color"), T("The color of the lyrics, or any color picked"), func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				labels := make([]string, len(desktopColors))
+				at := 0
+				for i, col := range desktopColors {
+					labels[i] = col.label
+					if col.value == s.DesktopLyricsColor {
+						at = i
+					}
+				}
+				if i, ok := choice(c, "desktop-lyrics-color", T("Color"), labels, at); ok {
+					s.DesktopLyricsColor = desktopColors[i].value
+					a.changed()
+				}
+				col := desktopColor(s.DesktopLyricsColor)
+				if ui.ColorWell(c.Key("desktop-lyrics-color-picker"), &col).Label(T("Custom")).Changed() {
+					s.DesktopLyricsColor = colorHex(col)
+					a.changed()
+				}
+			})
+		})
+		row(T("Gradient"), T("Blend the lyrics from their color into a second one, left to right"), func() {
+			if ui.Switch(c.Key("desktop-lyrics-gradient"), &s.DesktopLyricsGradient).Label(T("Gradient")).Disabled(!s.DesktopLyrics).Changed() {
 				a.changed()
 			}
 		})
-		row(T("Color"), T("The color of the lyrics"), func() {
-			labels := make([]string, len(desktopColors))
-			at := 0
-			for i, col := range desktopColors {
-				labels[i] = col.label
-				if col.value == s.DesktopLyricsColor {
-					at = i
-				}
-			}
-			if i, ok := choice(c, "desktop-lyrics-color", T("Color"), labels, at); ok {
-				s.DesktopLyricsColor = desktopColors[i].value
+		row(T("Second Color"), T("The color the gradient ends in"), func() {
+			col := desktopColor2(s.DesktopLyricsColor2)
+			if ui.ColorWell(c.Key("desktop-lyrics-second-color"), &col).Label(T("Second Color")).
+				Disabled(!s.DesktopLyrics || !s.DesktopLyricsGradient).Changed() {
+				s.DesktopLyricsColor2 = colorHex(col)
 				a.changed()
 			}
 		})
@@ -586,6 +606,46 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 			}
 		})
 	})
+
+	if a.together != nil && a.library != nil && a.library.can("togetherCreate") {
+		tg := a.together
+		add("together", T("Listen Together"), iconUser, func(row settingsRow, block settingsBlock) {
+			if !tg.active() {
+				row(T("Start a Room"), T("Create a room and invite someone to listen with you"), func() {
+					if ui.Button(c.Key("together-create"), T("Create")).Disabled(tg.busy).Clicked() {
+						tg.create()
+					}
+				})
+				row(T("Join a Room"), T("Paste the invite link, or the room and inviter IDs"), func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.TextInput(c.Key("together-invite"), &tg.invite).Placeholder(T("Invite Link")).Label(T("Invite Link")).FontSize(13).Width(230)
+						if ui.Button(c.Key("together-join"), T("Join")).Disabled(tg.busy).Clicked() {
+							tg.join(tg.invite)
+						}
+					})
+				})
+			} else {
+				row(T("Room"), tg.room.ID, func() {})
+				row(T("Listeners"), tg.memberNames(), func() {})
+				row(T("Invite Link"), tg.inviteLink(), func() {
+					if ui.Button(c.Key("together-copy"), T("Copy")).Clicked() {
+						tg.copyInvite()
+					}
+				})
+				row(T("Leave Room"), T("Leave the room and stop listening together"), func() {
+					if ui.Button(c.Key("together-leave"), T("Leave")).Clicked() {
+						tg.leave()
+					}
+				})
+			}
+			if tg.notice != "" {
+				row(T("Status"), tg.notice, func() {})
+			}
+			if tg.err != "" {
+				row(T("Status"), tg.err, func() {})
+			}
+		})
+	}
 
 	add("playback", T("Playback"), iconVolume, func(row settingsRow, block settingsBlock) {
 		row(T("Quality"), T("What's asked of plugins that have a choice, from the next song on"), func() {

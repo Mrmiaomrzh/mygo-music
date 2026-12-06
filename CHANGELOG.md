@@ -2,6 +2,16 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.2.0] - 2026-12-05
+
+### Added
+
+- Desktop lyrics: the song's words over other apps, with their own font, text size, window width and height kept by dragging its edges, a colour or a two-colour gradient, a lock that lets clicks pass through, and a menu to show or hide them.
+- Listen Together: make a two-person room in Settings, join one from its link, and hear the same song at the same place, with the room's playlist kept by whoever made it.
+- Settings > General has Text Size, and the font of the app's text, including a font file imported from disk.
+- Playback > Even Out Loudness can now measure each song while it plays, for songs whose source or tags carry no gain.
+- Plugins can ask the host for AES-CBC ciphertext and RSA ciphertext, which NetEase's web endpoints need.
+
 ## [0.1.26] - 2026-11-25
 
 ### Added

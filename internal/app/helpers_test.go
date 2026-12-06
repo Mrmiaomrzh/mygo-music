@@ -106,6 +106,15 @@ type fakeSource struct {
 	lyrics      func(id string) (*music.Lyrics, error)
 	stream      func(id, quality string) (*music.Stream, error)
 	setSetting  func(key, value string) error
+
+	togetherCreate    func() (*music.TogetherRoom, error)
+	togetherJoin      func(invite string) (*music.TogetherRoom, error)
+	togetherLeave     func(roomID string) error
+	togetherStatus    func() (*music.TogetherRoom, error)
+	togetherSync      func(roomID string) (*music.TogetherSync, error)
+	togetherReport    func(roomID string, command music.TogetherCommand) error
+	togetherPlaylist  func(roomID string, version int64, trackIDs []string) error
+	togetherHeartbeat func(roomID, songID, playStatus string, progress int64) error
 }
 
 func newFakeSource(id string) *fakeSource {
@@ -357,6 +366,57 @@ func (s *fakeSource) RemoteState() (*music.RemoteState, error) {
 }
 func (s *fakeSource) RemoteDevices() ([]music.Device, error) { return nil, music.ErrUnsupported }
 func (s *fakeSource) RemoteUse(deviceID string) error        { return music.ErrUnsupported }
+
+func (s *fakeSource) TogetherCreate() (*music.TogetherRoom, error) {
+	if s.togetherCreate == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherCreate()
+}
+func (s *fakeSource) TogetherJoin(invite string) (*music.TogetherRoom, error) {
+	if s.togetherJoin == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherJoin(invite)
+}
+func (s *fakeSource) TogetherLeave(roomID string) error {
+	if s.togetherLeave == nil {
+		return music.ErrUnsupported
+	}
+	return s.togetherLeave(roomID)
+}
+func (s *fakeSource) TogetherStatus() (*music.TogetherRoom, error) {
+	if s.togetherStatus == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherStatus()
+}
+func (s *fakeSource) TogetherSync(roomID string) (*music.TogetherSync, error) {
+	if s.togetherSync == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherSync(roomID)
+}
+func (s *fakeSource) TogetherReport(roomID string, command music.TogetherCommand) error {
+	if s.togetherReport == nil {
+		return music.ErrUnsupported
+	}
+	return s.togetherReport(roomID, command)
+}
+func (s *fakeSource) TogetherPlaylist(roomID string, version int64, trackIDs []string) error {
+	if s.togetherPlaylist == nil {
+		return music.ErrUnsupported
+	}
+	return s.togetherPlaylist(roomID, version, trackIDs)
+}
+func (s *fakeSource) TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error {
+	if s.togetherHeartbeat == nil {
+		return music.ErrUnsupported
+	}
+	return s.togetherHeartbeat(roomID, songID, playStatus, progress)
+}
+
+var _ music.TogetherSource = (*fakeSource)(nil)
 
 var _ music.Source = (*fakeSource)(nil)
 

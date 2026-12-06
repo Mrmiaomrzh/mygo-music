@@ -8,6 +8,8 @@ A native desktop music player written in Go with [MyGo](https://github.com/egois
 - Playlists, liked songs, search, albums and artists
 - Now Playing with lyric stage styles, cover wall, queue, shuffle and repeat
 - Text size, and the font of the app's text, including fonts you import
+- Desktop lyrics over other apps, with their own font, text size, window size (drag its edges), color or two-color gradient, and word-by-word lighting
+- Listen Together: a shared room that keeps the playlist and playback in step with another listener
 - Notch player on macOS, tray, media keys
 - Audio cache, fades on pause and seek, loudness normalization from a source's measurement or measured as each song plays
 - Session restore
