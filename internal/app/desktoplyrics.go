@@ -428,16 +428,20 @@ func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, pos *ui.Signal[time.Du
 		if total == 0 {
 			total = 1
 		}
-		var spans []ui.Span
-		at := 0
-		for _, w := range words {
-			for _, r := range w.Text {
-				index, word := at, w
-				spans = append(spans, ui.Span{Text: string(r), Style: style.TextColor(func() style.Color {
-					return d.gradientColor(col, index, total).Alpha(0.34 + 0.66*karaokeWord(word, pos.Get()))
-				})})
-				at++
+		// A span's style is data, which cannot hold a function, so the runs
+		// are built again as pos moves. The text and its fonts stay the same,
+		// so the runs only repaint, keeping the shape and the selection.
+		spans := func() []ui.Span {
+			p := pos.Get()
+			out := make([]ui.Span, 0, total)
+			at := 0
+			for _, w := range words {
+				for _, r := range w.Text {
+					out = append(out, ui.Span{Text: string(r), Style: style.TextColor(d.gradientColor(col, at, total).Alpha(0.34 + 0.66*karaokeWord(w, p)))})
+					at++
+				}
 			}
+			return out
 		}
 		e := ui.Spans(spans).Lang(lang).Style(
 			style.Font(font), style.FontSize(size), style.FontWeight(800),

@@ -153,30 +153,44 @@ func TestDesktopLyricsShowLinesLoadedLater(t *testing.T) {
 // TestDesktopLyricsWordsLightAsTheSongMoves checks the karaoke lights the words
 // sung as the position moves within a line, so a line lights smoothly instead
 // of being redrawn only when the next one comes.
+// TestDesktopLyricsWordsLightAsTheSongMoves checks the words light up as the
+// song moves, in both the plain and the gradient look: a span's style is data,
+// so the gradient's runs are built again instead of following a function.
 func TestDesktopLyricsWordsLightAsTheSongMoves(t *testing.T) {
-	a := newTestApp()
-	a.settings.DesktopLyrics = true
-	a.settings.DesktopLyricsKaraoke = true
-	bump(a.settingsRev)
-	a.pl.Cue([]music.Track{song("7", "宝船")})
-	lines := lyrics.Build("[00:00.00]hello world\n[00:10.00]next line\n", "")
-	lines[0].Words = lyrics.SpreadWords(lines[0].Text, 0, 10*time.Second)
-	a.pl.SetLyrics(lines)
-	a.syncPlayer()
-	d := &desktopLyrics{a: a}
-	tt := ui.NewTester(d.view, 900, 160)
-	settled(tt)
-	if d.sung == nil {
-		t.Fatal("the view keeps no position for the karaoke")
-	}
-	unlit := litPixels(tt.Image())
-	// The song is paused, so nothing moves the position back while the words
-	// are asked to light up to it.
-	d.sung.Set(9 * time.Second)
-	tt.Frame()
-	tt.Frame()
-	if lit := litPixels(tt.Image()); lit <= unlit {
-		t.Fatalf("%d lit pixels after the song moved, %d before", lit, unlit)
+	for _, tc := range []struct {
+		name     string
+		gradient bool
+	}{
+		{"plain", false},
+		{"gradient", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp()
+			a.settings.DesktopLyrics = true
+			a.settings.DesktopLyricsKaraoke = true
+			a.settings.DesktopLyricsGradient = tc.gradient
+			bump(a.settingsRev)
+			a.pl.Cue([]music.Track{song("7", "宝船")})
+			lines := lyrics.Build("[00:00.00]hello world\n[00:10.00]next line\n", "")
+			lines[0].Words = lyrics.SpreadWords(lines[0].Text, 0, 10*time.Second)
+			a.pl.SetLyrics(lines)
+			a.syncPlayer()
+			d := &desktopLyrics{a: a}
+			tt := ui.NewTester(d.view, 900, 160)
+			settled(tt)
+			if d.sung == nil {
+				t.Fatal("the view keeps no position for the karaoke")
+			}
+			unlit := litPixels(tt.Image())
+			// The song is paused, so nothing moves the position back while the
+			// words are asked to light up to it.
+			d.sung.Set(9 * time.Second)
+			tt.Frame()
+			tt.Frame()
+			if lit := litPixels(tt.Image()); lit <= unlit {
+				t.Fatalf("%d lit pixels after the song moved, %d before", lit, unlit)
+			}
+		})
 	}
 }
 
