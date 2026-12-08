@@ -18,6 +18,16 @@ func newSongCache(mb int) *player.Cache {
 	return player.NewCache(filepath.Join(dir, "songs"), int64(mb)<<20)
 }
 
+// newLoudnessCache returns where the loudness measured here is kept, in the
+// app's user data directory, or nil without one.
+func newLoudnessCache() *player.LoudnessCache {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return nil
+	}
+	return player.NewLoudnessCache(filepath.Join(dir, "loudness.json"))
+}
+
 // applyCacheLimit gives the cache the limit the settings say.
 func (a *app) applyCacheLimit() {
 	if cache := a.pl.Cache; cache != nil {

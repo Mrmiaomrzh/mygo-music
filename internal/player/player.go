@@ -23,6 +23,19 @@ const (
 	RepeatOne
 )
 
+// LoudnessSettings says which ways of evening out loudness are on: a source's
+// gain, a measurement made here, or the level of what plays until there is one.
+type LoudnessSettings struct {
+	// Source uses the gain and peak a source measured of each track.
+	Source bool
+	// Analyze measures each track here as it plays, by EBU R128, and
+	// remembers it for the next time.
+	Analyze bool
+	// Auto evens out by how loud what plays is, while neither above has a
+	// gain for the track.
+	Auto bool
+}
+
 // Player plays a queue of tracks, from whichever source each is of. Its
 // methods run on the main thread; loading happens on goroutines, whose results
 // post brings back there.
@@ -37,12 +50,10 @@ type Player struct {
 	Failed func(source string, err error)
 	// Quality returns the quality to ask sources for, as the settings say.
 	Quality func() string
-	// Normalize reports whether to even out the loudness of tracks, as
-	// the settings say.
-	Normalize func() bool
-	// Loudness says how: "source" for what a source measured, "analyze" to
-	// measure here, or "hybrid" for the source's, or else measuring here.
-	Loudness func() string
+	// EvenOut says which ways of evening out loudness the settings turned on.
+	EvenOut func() LoudnessSettings
+	// Measurements remembers how loud tracks measured here were, if set.
+	Measurements *LoudnessCache
 	// Cache keeps the songs played, if set.
 	Cache *Cache
 	// Changed, if set, hears that what plays, where it is or whether it
@@ -72,6 +83,10 @@ type Player struct {
 	fade    fader
 	gain    float64 // the current track's normalizing gain, to ease toward
 	gainNow float64 // the normalizing gain applied now
+	// gainFrom says where gainNow comes from.
+	gainFrom gainOrigin
+	// gainWatch counts starts of watching the gain, to stop older watches.
+	gainWatch int
 	// gainRamp counts the eases of gainNow, to stop the goroutine of one
 	// overtaken.
 	gainRamp int
@@ -553,13 +568,27 @@ func (p *Player) SetVolume(v float64) {
 }
 
 // applyGain sets the volume of what plays: the listener's, which the ear
-// hears in powers, and the track's gain, if normalizing.
+// hears in powers, and the track's gain, if evening out loudness.
 func (p *Player) applyGain() {
 	g := p.volume * p.volume
-	if p.Normalize != nil && p.Normalize() {
+	if p.evenOut() {
 		g *= p.gainNow
 	}
 	p.fade.setGain(g)
+}
+
+// loudnessSettings says which ways of evening out loudness are on.
+func (p *Player) loudnessSettings() LoudnessSettings {
+	if p.EvenOut == nil {
+		return LoudnessSettings{}
+	}
+	return p.EvenOut()
+}
+
+// evenOut reports whether any way of evening out loudness is on.
+func (p *Player) evenOut() bool {
+	s := p.loudnessSettings()
+	return s.Source || s.Analyze || s.Auto
 }
 
 // normPreamp lifts normalized tracks, which their gains bring to the quiet
@@ -579,81 +608,105 @@ func normGain(st *music.Stream) float64 {
 	return g
 }
 
-// hasGain reports whether a source measured the track's loudness.
+// hasGain reports whether a source measured the track's loudness, rather
+// than sending the zeroes of one that didn't: a gain of 0 and a peak of 1,
+// as some do for every song, say nothing of it.
 func hasGain(st *music.Stream) bool {
-	return st != nil && (st.Gain != 0 || st.Peak != 0)
+	if st == nil {
+		return false
+	}
+	return st.Gain != 0 || (st.Peak != 0 && st.Peak != 1)
 }
 
 // normTarget is the loudness, in LUFS, that measured tracks are brought to:
 // ReplayGain's reference, which normPreamp then lifts as it does theirs.
 const normTarget = -18
 
-// loudnessMode is how the settings say to even out loudness.
-func (p *Player) loudnessMode() string {
-	if p.Loudness == nil {
-		return "source"
+// gainOrigin says where the gain applied comes from.
+type gainOrigin uint8
+
+const (
+	gainNone gainOrigin = iota
+	gainFromSource
+	gainFromMeasurement
+	gainFromAuto
+)
+
+// measuredGain is the gain that brings a track to the loudness others are
+// brought to, but never so loud that its peaks would clip.
+func measuredGain(lufs, peak float64) float64 {
+	g := math.Pow(10, (normTarget-lufs+normPreamp)/20)
+	// Not so far as to make a very quiet recording all noise, nor a very
+	// loud one clip before its peak does.
+	g = min(max(g, math.Pow(10, -24.0/20)), math.Pow(10, 18.0/20))
+	if peak > 0 {
+		g = min(g, 1/peak)
 	}
-	switch m := p.Loudness(); m {
-	case "analyze", "hybrid":
-		return m
-	}
-	return "source"
+	return g
 }
 
-// initialGain is the gain a track starts with, before anything is measured
-// here: none when it is to be measured, and otherwise what its source said.
-func (p *Player) initialGain(st *music.Stream) float64 {
-	if p.loudnessMode() == "analyze" {
-		return 1
+// planGain decides where a track's gain starts: a source's, a measurement
+// kept from before, a measurement still to come, or the level of what plays
+// until either gives one.
+func (p *Player) planGain(st *music.Stream) (gain float64, from gainOrigin, measure bool) {
+	s := p.loudnessSettings()
+	if s.Source && hasGain(st) {
+		return normGain(st), gainFromSource, false
 	}
-	return normGain(st)
+	if s.Analyze {
+		if m, ok := p.measurement(st); ok {
+			return measuredGain(m.LUFS, m.Peak), gainFromMeasurement, false
+		}
+		if s.Auto {
+			return 1, gainFromAuto, true
+		}
+		return 1, gainNone, true
+	}
+	if s.Auto {
+		return 1, gainFromAuto, false
+	}
+	return 1, gainNone, false
 }
 
-// wantsAnalysis reports whether a track should be measured here: in the
-// analyzing mode, or in the hybrid one when its source gave no loudness.
-func (p *Player) wantsAnalysis(st *music.Stream) bool {
-	if p.Normalize == nil || !p.Normalize() {
-		return false
+// measurement returns what was measured of a track before, if anything was.
+func (p *Player) measurement(st *music.Stream) (Measurement, bool) {
+	if p.Measurements == nil || p.track == nil || st == nil {
+		return Measurement{}, false
 	}
-	switch p.loudnessMode() {
-	case "analyze":
-		return true
-	case "hybrid":
-		return !hasGain(st)
-	}
-	return false
+	return p.Measurements.Lookup(loudnessKey(p.track.Source, p.track.ID, st.Quality, st.Type, st.Size))
 }
 
 // watchLoudness measures the track as it plays, and sets its gain with what
 // it finds, once there is enough of it: another try if not yet.
-func (p *Player) watchLoudness(gen int) {
-	tries := 0
+func (p *Player) watchLoudness(gen, watch int) {
 	var check func()
 	check = func() {
 		p.post(func() {
-			if gen != p.gen {
+			if gen != p.gen || watch != p.gainWatch {
 				return
 			}
 			if p.applyMeasuredGain() {
 				return
 			}
-			tries++
-			if tries < 20 {
-				p.after(2*time.Second, check)
-			}
+			p.after(time.Second, check)
 		})
 	}
-	p.after(6*time.Second, check)
+	check()
 }
 
 // applyMeasuredGain sets the gain from what was measured of the track
 // playing, if enough of it has come. It reports whether it is done, either
 // way: nothing to do counts.
 func (p *Player) applyMeasuredGain() bool {
-	if p.stream == nil || p.Normalize == nil || !p.Normalize() {
+	if p.stream == nil || p.info == nil {
 		return true
 	}
-	if m := p.loudnessMode(); m != "analyze" && m != "hybrid" {
+	s := p.loudnessSettings()
+	if !s.Analyze {
+		return true
+	}
+	// The source's gain, where it had one, is what the settings asked for.
+	if s.Source && hasGain(p.info) {
 		return true
 	}
 	_, spec := p.stream.source()
@@ -661,16 +714,35 @@ func (p *Player) applyMeasuredGain() bool {
 	if !ok {
 		return false
 	}
-	g := math.Pow(10, (normTarget-lufs+normPreamp)/20)
-	if peak > 0 {
-		g = min(g, 1/peak)
+	if p.Measurements != nil && p.track != nil {
+		p.Measurements.Set(loudnessKey(p.track.Source, p.track.ID, p.info.Quality, p.info.Type, p.info.Size), Measurement{LUFS: lufs, Peak: peak})
 	}
-	// Not so far as to make a very quiet recording all noise, nor a very
-	// loud one clip before its peak does.
-	g = min(max(g, math.Pow(10, -24.0/20)), math.Pow(10, 18.0/20))
-	p.gain = g
+	g := measuredGain(lufs, peak)
+	p.gain, p.gainFrom = g, gainFromMeasurement
 	p.glideGain(g, 700*time.Millisecond)
 	return true
+}
+
+// watchAuto follows how loud what plays is, while a track's gain comes from
+// that alone, and eases it to where it should be.
+func (p *Player) watchAuto(gen, watch int) {
+	var check func()
+	check = func() {
+		p.post(func() {
+			if gen != p.gen || watch != p.gainWatch || p.gainFrom != gainFromAuto || p.stream == nil {
+				return
+			}
+			_, spec := p.stream.source()
+			rms, peak, ok := spec.level()
+			if ok {
+				if g, good := autoGainFor(rms, peak); good && math.Abs(20*math.Log10(g/p.gainNow)) > 0.1 {
+					p.glideGain(g, 600*time.Millisecond)
+				}
+			}
+			p.after(time.Second, check)
+		})
+	}
+	check()
 }
 
 // glideGain eases the gain applied to to over d, so that measuring a song as
@@ -703,14 +775,22 @@ func (p *Player) glideGain(to float64, d time.Duration) {
 // RefreshGain sets the track's gain again, as a setting changed how it is
 // evened out.
 func (p *Player) RefreshGain() {
-	if p.info != nil {
-		p.gain = p.initialGain(p.info)
-	}
-	p.gainNow = p.gain
+	p.gainWatch++
 	p.gainRamp++
+	if p.info == nil {
+		p.gain, p.gainNow, p.gainFrom = 1, 1, gainNone
+		p.applyGain()
+		return
+	}
+	g, from, measure := p.planGain(p.info)
+	p.gain, p.gainNow, p.gainFrom = g, g, from
 	p.applyGain()
-	if p.stream != nil && p.info != nil && p.wantsAnalysis(p.info) {
-		p.watchLoudness(p.gen)
+	watch := p.gainWatch
+	if from == gainFromAuto {
+		p.watchAuto(p.gen, watch)
+	}
+	if measure {
+		p.watchLoudness(p.gen, watch)
 	}
 }
 
@@ -757,6 +837,9 @@ func (p *Player) stop() {
 	}
 	p.out, p.stream, p.watch, p.info, p.remote = nil, nil, nil, nil, nil
 	p.seeking = false
+	p.gainWatch++
+	p.gainRamp++
+	p.gain, p.gainNow, p.gainFrom = 1, 1, gainNone
 	p.fade.attach(nil, 1)
 }
 
@@ -854,9 +937,11 @@ func (p *Player) loadSkipping(at, skipped, dir int, play bool, from time.Duratio
 				return
 			}
 			p.stream, p.info = s, info
-			p.gain = p.initialGain(info)
-			p.gainNow = p.gain
+			g, from, measure := p.planGain(info)
+			p.gain, p.gainNow, p.gainFrom = g, g, from
 			p.gainRamp++
+			p.gainWatch++
+			watch := p.gainWatch
 			p.watch = &watched{stream: s, now: p.now, ended: func() { p.post(func() {}) }}
 			p.out = audio.NewPlayer(p.watch)
 			// From its middle, as a session picked up again, it fades in.
@@ -866,8 +951,11 @@ func (p *Player) loadSkipping(at, skipped, dir int, play bool, from time.Duratio
 			}
 			p.fade.attach(p.out, level)
 			p.applyGain()
-			if p.wantsAnalysis(info) {
-				p.watchLoudness(gen)
+			if from == gainFromAuto {
+				p.watchAuto(gen, watch)
+			}
+			if measure {
+				p.watchLoudness(gen, watch)
 			}
 			p.out.OnEnd(func() {
 				p.post(func() {

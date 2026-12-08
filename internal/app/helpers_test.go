@@ -113,7 +113,7 @@ type fakeSource struct {
 	togetherStatus    func() (*music.TogetherRoom, error)
 	togetherSync      func(roomID string) (*music.TogetherSync, error)
 	togetherReport    func(roomID string, command music.TogetherCommand) error
-	togetherPlaylist  func(roomID string, version int64, trackIDs []string) error
+	togetherPlaylist  func(roomID string, version int64, playMode string, trackIDs []string) error
 	togetherHeartbeat func(roomID, songID, playStatus string, progress int64) error
 }
 
@@ -403,11 +403,11 @@ func (s *fakeSource) TogetherReport(roomID string, command music.TogetherCommand
 	}
 	return s.togetherReport(roomID, command)
 }
-func (s *fakeSource) TogetherPlaylist(roomID string, version int64, trackIDs []string) error {
+func (s *fakeSource) TogetherPlaylist(roomID string, version int64, playMode string, trackIDs []string) error {
 	if s.togetherPlaylist == nil {
 		return music.ErrUnsupported
 	}
-	return s.togetherPlaylist(roomID, version, trackIDs)
+	return s.togetherPlaylist(roomID, version, playMode, trackIDs)
 }
 func (s *fakeSource) TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error {
 	if s.togetherHeartbeat == nil {

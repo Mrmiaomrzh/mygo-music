@@ -26,7 +26,13 @@ func At(lines []Line, pos time.Duration) Snapshot {
 	}
 	i := Index(lines, pos)
 	if i < 0 {
-		return Snapshot{Index: -1, Current: lines[0], Next: lineAt(lines, 1)}
+		// Before the first line it shows unlit, words and all; a nil Words
+		// would leave the karaoke view indexing an empty slice.
+		s := Snapshot{Index: -1, Current: lines[0], Next: lineAt(lines, 1)}
+		if n := len(lines[0].Words); n > 0 {
+			s.Words = make([]float64, n)
+		}
+		return s
 	}
 	cur := lines[i]
 	s := Snapshot{Index: i, Current: cur, Next: lineAt(lines, i+1)}

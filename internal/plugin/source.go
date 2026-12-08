@@ -376,14 +376,14 @@ func (p *Plugin) TogetherSync(roomID string) (*music.TogetherSync, error) {
 func (p *Plugin) TogetherReport(roomID string, command music.TogetherCommand) error {
 	return p.call("togetherReport", map[string]any{
 		"roomId": roomID, "type": command.Type, "playStatus": command.PlayStatus,
-		"progress": command.Progress, "targetSongId": command.TargetSongID,
-		"clientSeq": command.ClientSeq,
+		"progress": command.Progress, "formerSongId": command.FormerSongID,
+		"targetSongId": command.TargetSongID, "clientSeq": command.ClientSeq,
 	}, nil)
 }
 
-func (p *Plugin) TogetherPlaylist(roomID string, version int64, trackIDs []string) error {
+func (p *Plugin) TogetherPlaylist(roomID string, version int64, playMode string, trackIDs []string) error {
 	return p.call("togetherPlaylist", map[string]any{
-		"roomId": roomID, "version": version, "trackIds": trackIDs,
+		"roomId": roomID, "version": version, "playMode": playMode, "trackIds": trackIDs,
 	}, nil)
 }
 

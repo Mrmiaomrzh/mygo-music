@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mygo-music/internal/music"
+	"mygo-music/internal/player"
 )
 
 type togetherState struct {
@@ -64,6 +65,17 @@ func (t *togetherState) source() music.TogetherSource {
 }
 
 func (t *togetherState) active() bool { return t != nil && t.room != nil }
+
+// playMode is the room's name for how the queue repeats here.
+func (t *togetherState) playMode() string {
+	if t.a.pl.Shuffle() {
+		return "RANDOM"
+	}
+	if t.a.pl.Repeat() == player.RepeatOne {
+		return "SINGLE_LOOP"
+	}
+	return "ORDER_LOOP"
+}
 
 func (t *togetherState) setErr(err error) {
 	t.notice = ""
@@ -180,11 +192,21 @@ func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) 
 	t.missing = 0
 	t.lastSeq, t.version, t.clientSeq = 0, 0, 1
 	t.lastTrack, t.lastPlay, t.lastPos = "", t.a.pl.Playing(), t.a.pl.Position()
+	if !host {
+		if tr := t.a.pl.Current(); tr != nil {
+			t.lastTrack = tr.ID
+		}
+	}
 	t.suppressUntil, t.pending = time.Time{}, nil
 	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
 	t.a.redraw()
 	if host {
+		// A room with no play command leaves the other side waiting, so say
+		// what is playing before anyone joins.
 		t.publish()
+		if tr := t.a.pl.Current(); tr != nil {
+			t.report("GOTO", tr.ID, t.a.pl.Playing(), t.a.pl.Position())
+		}
 	}
 	t.tick(t.gen)
 }
@@ -318,7 +340,7 @@ func (t *togetherState) monitor(now time.Time) {
 			command = "PAUSE"
 		}
 	case absDuration(pos-t.lastPos) > 3*time.Second:
-		command = "seek"
+		command = "PROGRESS"
 	}
 	if command != "" && !t.reporting {
 		t.report(command, song, playing, pos)
@@ -342,6 +364,10 @@ func (t *togetherState) report(command, song string, playing bool, pos time.Dura
 	if playing {
 		status = "PLAY"
 	}
+	former := t.lastTrack
+	if former == "" {
+		former = "-1"
+	}
 	t.clientSeq++
 	seq := t.clientSeq
 	t.reporting = true
@@ -350,7 +376,7 @@ func (t *togetherState) report(command, song string, playing bool, pos time.Dura
 	go func() {
 		err := src.TogetherReport(roomID, music.TogetherCommand{
 			Type: command, PlayStatus: status, Progress: pos.Milliseconds(),
-			TargetSongID: song, ClientSeq: seq,
+			FormerSongID: former, TargetSongID: song, ClientSeq: seq,
 		})
 		t.a.post(func() {
 			if gen != t.gen {
@@ -378,10 +404,11 @@ func (t *togetherState) publish() {
 	}
 	t.version++
 	version := t.version
+	mode := t.playMode()
 	t.publishing = true
 	gen := t.gen
 	go func() {
-		err := src.TogetherPlaylist(roomID, version, ids)
+		err := src.TogetherPlaylist(roomID, version, mode, ids)
 		t.a.post(func() {
 			if gen != t.gen {
 				return
@@ -436,8 +463,7 @@ func (t *togetherState) applyCommand(cmd music.TogetherCommand) {
 		if index >= 0 {
 			t.a.pl.PlayQueue(list, index)
 			t.pending = &togetherPending{
-				trackID: target, progress: time.Duration(cmd.Progress) * time.Millisecond,
-				playing: !strings.EqualFold(cmd.PlayStatus, "PAUSE") && !strings.EqualFold(cmd.Type, "PAUSE"),
+				trackID: target, progress: togetherProgress(cmd, now), playing: togetherPlaying(cmd),
 			}
 			t.pendingSince = now
 			t.suppressUntil = now.Add(3 * time.Second)
@@ -448,14 +474,11 @@ func (t *togetherState) applyCommand(cmd music.TogetherCommand) {
 }
 
 func (t *togetherState) playback(cmd music.TogetherCommand, target string, now time.Time) {
-	pos := time.Duration(cmd.Progress) * time.Millisecond
-	if pos < 0 {
-		pos = 0
-	}
-	if absDuration(t.a.pl.Position()-pos) > time.Second {
+	pos := togetherProgress(cmd, now)
+	if absDuration(t.a.pl.Position()-pos) > 2*time.Second {
 		t.a.pl.Seek(pos)
 	}
-	playing := !strings.EqualFold(cmd.PlayStatus, "PAUSE") && !strings.EqualFold(cmd.Type, "PAUSE")
+	playing := togetherPlaying(cmd)
 	t.a.pl.SetPlaying(playing)
 	t.lastTrack, t.lastPlay, t.lastPos = target, playing, pos
 	t.suppressUntil = now.Add(3 * time.Second)
@@ -477,9 +500,13 @@ func (t *togetherState) applyPending(now time.Time) {
 	}
 	p := t.pending
 	t.pending = nil
-	t.a.pl.Seek(p.progress)
+	pos := p.progress
+	if p.playing {
+		pos += now.Sub(t.pendingSince)
+	}
+	t.a.pl.Seek(pos)
 	t.a.pl.SetPlaying(p.playing)
-	t.lastTrack, t.lastPlay, t.lastPos = p.trackID, p.playing, p.progress
+	t.lastTrack, t.lastPlay, t.lastPos = p.trackID, p.playing, pos
 	t.suppressUntil = now.Add(3 * time.Second)
 }
 
@@ -565,6 +592,28 @@ func queueHash(tracks []music.Track) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// togetherPlaying is whether a room command wants the track playing.
+func togetherPlaying(cmd music.TogetherCommand) bool {
+	return !strings.EqualFold(cmd.PlayStatus, "PAUSE") && !strings.EqualFold(cmd.Type, "PAUSE")
+}
+
+// togetherProgress is where a room command says the track is now: its
+// progress plus the time since the server stamped it, so a poll that lands
+// late still seeks to the right place.
+func togetherProgress(cmd music.TogetherCommand, now time.Time) time.Duration {
+	pos := time.Duration(cmd.Progress) * time.Millisecond
+	if pos < 0 {
+		pos = 0
+	}
+	if !togetherPlaying(cmd) || cmd.ServerSeq <= 1_000_000_000_000 {
+		return pos
+	}
+	if delta := now.UnixMilli() - cmd.ServerSeq; delta > 0 && delta < 600_000 {
+		pos += time.Duration(delta) * time.Millisecond
+	}
+	return pos
 }
 
 func absDuration(d time.Duration) time.Duration {
