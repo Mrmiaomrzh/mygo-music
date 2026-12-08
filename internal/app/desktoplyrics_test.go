@@ -1,10 +1,15 @@
 package app
 
 import (
+	"image"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"mygo-music/internal/lyrics"
+	"mygo-music/internal/music"
 )
 
 // TestDesktopLyricsColor checks a color is taken only when it is hex, as the
@@ -117,4 +122,75 @@ func TestDesktopLyricsSize(t *testing.T) {
 			t.Errorf("desktopSize(%v) = %v, want %v", c.in, got, c.want)
 		}
 	}
+}
+
+// TestDesktopLyricsShowLinesLoadedLater opens the desktop lyrics before their
+// song has any, then gives it some: they must show, not the song's name. The
+// window used to keep showing the song because it never read the lines again.
+func TestDesktopLyricsShowLinesLoadedLater(t *testing.T) {
+	a := newTestApp()
+	a.settings.DesktopLyrics = true
+	bump(a.settingsRev)
+	a.pl.Cue([]music.Track{song("7", "宝船", "DOUDOU")})
+	a.pl.Hold(time.Second)
+	a.syncPlayer()
+	d := &desktopLyrics{a: a}
+	tt := ui.NewTester(d.view, 900, 160)
+	settled(tt)
+	if !tt.HasText("宝船") {
+		t.Fatalf("no song before lyrics: %q", tt.Texts())
+	}
+	a.pl.SetLyrics(lyrics.Build("[00:00.00]hello world\n[00:10.00]next line\n", ""))
+	a.syncPlayer()
+	settled(tt)
+	for _, want := range []string{"hello world", "next line"} {
+		if !tt.HasText(want) {
+			t.Errorf("no %q after the lyrics loaded: %q", want, tt.Texts())
+		}
+	}
+}
+
+// TestDesktopLyricsWordsLightAsTheSongMoves checks the karaoke lights the words
+// sung as the position moves within a line, so a line lights smoothly instead
+// of being redrawn only when the next one comes.
+func TestDesktopLyricsWordsLightAsTheSongMoves(t *testing.T) {
+	a := newTestApp()
+	a.settings.DesktopLyrics = true
+	a.settings.DesktopLyricsKaraoke = true
+	bump(a.settingsRev)
+	a.pl.Cue([]music.Track{song("7", "宝船")})
+	lines := lyrics.Build("[00:00.00]hello world\n[00:10.00]next line\n", "")
+	lines[0].Words = lyrics.SpreadWords(lines[0].Text, 0, 10*time.Second)
+	a.pl.SetLyrics(lines)
+	a.syncPlayer()
+	d := &desktopLyrics{a: a}
+	tt := ui.NewTester(d.view, 900, 160)
+	settled(tt)
+	if d.sung == nil {
+		t.Fatal("the view keeps no position for the karaoke")
+	}
+	unlit := litPixels(tt.Image())
+	// The song is paused, so nothing moves the position back while the words
+	// are asked to light up to it.
+	d.sung.Set(9 * time.Second)
+	tt.Frame()
+	tt.Frame()
+	if lit := litPixels(tt.Image()); lit <= unlit {
+		t.Fatalf("%d lit pixels after the song moved, %d before", lit, unlit)
+	}
+}
+
+// litPixels counts the pixels of a frame the lyrics light up.
+func litPixels(img image.Image) int {
+	const lit = 0xffff * 3 / 4
+	n := 0
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a >= lit {
+				n++
+			}
+		}
+	}
+	return n
 }
