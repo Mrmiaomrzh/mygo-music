@@ -363,8 +363,14 @@ func Run() error {
 		a.pl.Source = a.sourceByID
 		a.pl.Failed = a.sourceFailed
 		a.pl.Quality = func() string { return a.settings.Quality }
-		a.pl.Normalize = func() bool { return a.settings.Normalize }
-		a.pl.Loudness = func() string { return a.settings.Loudness }
+		a.pl.EvenOut = func() player.LoudnessSettings {
+			return player.LoudnessSettings{
+				Source:  a.settings.SourceGain,
+				Analyze: a.settings.AnalyzeLoudness,
+				Auto:    a.settings.AutoGain,
+			}
+		}
+		a.pl.Measurements = newLoudnessCache()
 		a.pl.Cache = newSongCache(a.settings.CacheMB)
 		a.pl.Changed = func() {
 			a.keepSession()
@@ -438,6 +444,9 @@ func Run() error {
 			a.together.close()
 		}
 		a.settings.Volume = a.volume
+		if a.pl != nil && a.pl.Measurements != nil {
+			a.pl.Measurements.Flush()
+		}
 		a.settings.save()
 		a.saveSession()
 	})

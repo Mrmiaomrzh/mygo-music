@@ -107,12 +107,15 @@ type settings struct {
 	StageSparks bool `json:"stageSparks,omitempty"`
 	// Volume is where the volume was left, from 0 to 1.
 	Volume float64 `json:"volume"`
-	// Normalize evens out the loudness of tracks, by what their source
-	// measured of each, or as measured here.
-	Normalize bool `json:"normalize"`
-	// Loudness says where the measurement comes from: "source", "analyze",
-	// or "hybrid" for the source's, or else measuring here.
-	Loudness string `json:"loudness,omitempty"`
+	// SourceGain evens out the loudness of tracks by the gain and peak their
+	// source measured of each.
+	SourceGain bool `json:"sourceGain"`
+	// AnalyzeLoudness measures each track here as it plays, by EBU R128,
+	// and remembers it for the next time.
+	AnalyzeLoudness bool `json:"analyzeLoudness"`
+	// AutoGain evens out by how loud what plays is, for a track that neither
+	// its source nor a measurement here gave a gain for.
+	AutoGain bool `json:"autoGain"`
 	// HotComments shows a song's top comments in its quiet parts, in place of
 	// the lyrics (quietComment), for a source with comments: the listener
 	// turns it on.
@@ -136,7 +139,7 @@ type settings struct {
 func defaultSettings() settings {
 	return settings{
 		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", UIScale: 1,
-		Volume: 0.8, Normalize: true, Loudness: "source", AppIcon: "dock-and-menubar", CacheMB: 2048,
+		Volume: 0.8, SourceGain: true, AnalyzeLoudness: true, AutoGain: false, AppIcon: "dock-and-menubar", CacheMB: 2048,
 		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsHeight: 160,
 		DesktopLyricsColor: "#ffffff", DesktopLyricsColor2: "#7ee0ff",
 		DesktopLyricsStroke: true, DesktopLyricsShadow: true, DesktopLyricsTranslation: true,
@@ -157,11 +160,57 @@ func loadSettings() settings {
 	s := defaultSettings()
 	if path, err := settingsPath(); err == nil {
 		if b, err := os.ReadFile(path); err == nil {
-			json.Unmarshal(b, &s)
+			s = readSettings(b)
 		}
 		s.path = path
 	}
 	return s
+}
+
+// readSettings reads the settings saved in b, bringing over what earlier
+// versions kept of evening out loudness, now that it has three switches.
+func readSettings(b []byte) settings {
+	s := defaultSettings()
+	s.migrateLoudness(b)
+	if json.Unmarshal(b, &s) != nil {
+		return defaultSettings()
+	}
+	return s
+}
+
+// migrateLoudness keeps the choice the two old settings made, unless the new
+// ones are there to make it themselves.
+func (s *settings) migrateLoudness(b []byte) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(b, &raw) != nil {
+		return
+	}
+	_, normalize := raw["normalize"]
+	_, loudness := raw["loudness"]
+	if !normalize && !loudness {
+		return
+	}
+	on := true
+	if v, ok := raw["normalize"]; ok {
+		json.Unmarshal(v, &on)
+	}
+	mode := "source"
+	if v, ok := raw["loudness"]; ok {
+		json.Unmarshal(v, &mode)
+	}
+	if !on {
+		s.SourceGain, s.AnalyzeLoudness, s.AutoGain = false, false, false
+		return
+	}
+	s.AutoGain = false
+	switch mode {
+	case "analyze":
+		s.SourceGain, s.AnalyzeLoudness = false, true
+	case "hybrid":
+		s.SourceGain, s.AnalyzeLoudness = true, true
+	default:
+		s.SourceGain, s.AnalyzeLoudness = true, false
+	}
 }
 
 // save keeps the settings where they were loaded from; defaults that were

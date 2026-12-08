@@ -153,6 +153,9 @@ func TestNormGain(t *testing.T) {
 		// Quiet, it is lifted, but not past its peak.
 		{&music.Stream{Gain: 3, Peak: 0.8}, 1.25},
 		{&music.Stream{Gain: -4, Peak: 0}, 1},
+		// The zeroes of a source that measured nothing say nothing.
+		{&music.Stream{Gain: 0, Peak: 1}, 1},
+		{&music.Stream{Gain: 0, Peak: 0.8}, 1.25},
 	} {
 		if g := normGain(c.st); math.Abs(g-c.want) > 1e-9 {
 			t.Errorf("%+v: %v, want %v", c.st, g, c.want)

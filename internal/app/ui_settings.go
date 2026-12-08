@@ -669,23 +669,20 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				}
 			})
 		}
-		row(T("Even Out Loudness"), T("Keep songs at the same loudness, by what their source measured or as measured here"), func() {
-			if ui.Switch(c.Key("normalize"), &s.Normalize).Label(T("Even Out Loudness")).Changed() {
+		row(T("Source Gain"), T("Use the gain and peak a source measured, so that songs play as loud as each other"), func() {
+			if ui.Switch(c.Key("source-gain"), &s.SourceGain).Label(T("Source Gain")).Changed() {
 				a.pl.RefreshGain()
 				a.changed()
 			}
 		})
-		row(T("Loudness Measurement"), T("Where the loudness comes from: the source, measuring here as it plays, or the source's and measuring here when it has none"), func() {
-			labels := []string{T("From the Source"), T("Measure Here"), T("Source, Then Measure")}
-			values := []string{"source", "analyze", "hybrid"}
-			at := 0
-			for i, v := range values {
-				if v == s.Loudness {
-					at = i
-				}
+		row(T("Measure Loudness Here"), T("Measure each song as it plays, by EBU R128, and remember it for next time"), func() {
+			if ui.Switch(c.Key("analyze-loudness"), &s.AnalyzeLoudness).Label(T("Measure Loudness Here")).Changed() {
+				a.pl.RefreshGain()
+				a.changed()
 			}
-			if i, ok := choice(c, "loudness", T("Loudness Measurement"), labels, at); ok {
-				s.Loudness = values[i]
+		})
+		row(T("Auto Gain"), T("Even out by how loud what plays is, for songs that neither above measured"), func() {
+			if ui.Switch(c.Key("auto-gain"), &s.AutoGain).Label(T("Auto Gain")).Changed() {
 				a.pl.RefreshGain()
 				a.changed()
 			}

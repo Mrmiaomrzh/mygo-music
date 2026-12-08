@@ -17,14 +17,16 @@ func TestTogetherPublishesTheQueueTheRoomStartsFrom(t *testing.T) {
 	type published struct {
 		roomID  string
 		version int64
+		mode    string
 		ids     []string
 	}
 	got := make(chan published, 1)
 	fake(a).togetherCreate = func() (*music.TogetherRoom, error) {
 		return &music.TogetherRoom{ID: "321", CreatorID: "7", Members: []music.TogetherMember{{ID: "7", Name: "Me"}}}, nil
 	}
-	fake(a).togetherPlaylist = func(roomID string, version int64, ids []string) error {
-		got <- published{roomID, version, ids}
+	fake(a).togetherReport = func(roomID string, command music.TogetherCommand) error { return nil }
+	fake(a).togetherPlaylist = func(roomID string, version int64, playMode string, ids []string) error {
+		got <- published{roomID, version, playMode, ids}
 		return nil
 	}
 	tt := ui.NewTester(a.settingsView, 780, 1200)
@@ -32,16 +34,38 @@ func TestTogetherPublishesTheQueueTheRoomStartsFrom(t *testing.T) {
 	if err := tt.Click("Create"); err != nil {
 		t.Fatal(err)
 	}
-	runPost(t, posted)
-	select {
-	case room := <-got:
-		if room.roomID != "321" || room.version != 1 {
-			t.Fatalf("published %q version %d", room.roomID, room.version)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case room := <-got:
+			if room.roomID != "321" || room.version != 1 || room.mode != "ORDER_LOOP" {
+				t.Fatalf("published %q version %d mode %q", room.roomID, room.version, room.mode)
+			}
+			a.together.stop()
+			return
+		case <-deadline:
+			t.Fatal("the room's queue was never published")
+		case fn := <-posted:
+			fn()
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the room's queue was never published")
 	}
-	a.together.stop()
+}
+
+func TestTogetherProgressFollowsTheServerClock(t *testing.T) {
+	now := time.UnixMilli(1_700_000_005_000)
+	cmd := music.TogetherCommand{Type: "GOTO", PlayStatus: "PLAY", Progress: 1000, ServerSeq: now.UnixMilli() - 2000}
+	if pos := togetherProgress(cmd, now); pos != 3*time.Second {
+		t.Fatalf("playing for 2s put the track at %v", pos)
+	}
+	cmd.PlayStatus = "PAUSE"
+	if pos := togetherProgress(cmd, now); pos != time.Second {
+		t.Fatalf("a paused command moved to %v", pos)
+	}
+	cmd.PlayStatus = "PLAY"
+	cmd.ServerSeq = now.UnixMilli() - 700_000
+	if pos := togetherProgress(cmd, now); pos != time.Second {
+		t.Fatalf("a stale server time moved to %v", pos)
+	}
 }
 
 func TestTogetherCreatesAndLeavesARoom(t *testing.T) {
@@ -60,6 +84,7 @@ func TestTogetherCreatesAndLeavesARoom(t *testing.T) {
 		left <- roomID
 		return nil
 	}
+	fake(a).togetherReport = func(roomID string, command music.TogetherCommand) error { return nil }
 	tt := ui.NewTester(a.settingsView, 780, 1200)
 	tt.Frame()
 	if err := tt.Click("Create"); err != nil {

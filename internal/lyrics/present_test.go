@@ -19,10 +19,24 @@ func TestAtFollowsTheLineAndItsWords(t *testing.T) {
 	if len(s.Words) != 2 || s.Words[0] != 1 || s.Words[1] != 0.5 {
 		t.Fatalf("words at 1.5s: %v", s.Words)
 	}
-	if s := At(lines, -time.Second); s.Index != -1 || s.Current.Text != "one" || len(s.Words) != 0 {
+	if s := At(lines, -time.Second); s.Index != -1 || s.Current.Text != "one" || len(s.Words) != 2 || s.Words[0] != 0 || s.Words[1] != 0 {
 		t.Fatalf("before the first: %+v", s)
 	}
 	if s := At(nil, 0); s.Index != -1 {
 		t.Fatalf("no lyrics: %+v", s)
+	}
+}
+
+// TestAtBeforeTheFirstLineLightsNoWord checks the coming line shows with all
+// its words unlit: a nil list here panicked the karaoke view with an index out
+// of range over the intro of a song.
+func TestAtBeforeTheFirstLineLightsNoWord(t *testing.T) {
+	lines := []Line{{At: 5 * time.Second, End: 7 * time.Second, Text: "one", Words: []Word{
+		{Text: "o", Start: 5 * time.Second, End: 6 * time.Second},
+		{Text: "ne", Start: 6 * time.Second, End: 7 * time.Second},
+	}}}
+	s := At(lines, time.Second)
+	if s.Index != -1 || s.Current.Text != "one" || len(s.Words) != 2 || s.Words[0] != 0 || s.Words[1] != 0 {
+		t.Fatalf("before the first: %+v", s)
 	}
 }

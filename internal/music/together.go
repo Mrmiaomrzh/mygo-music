@@ -36,6 +36,6 @@ type TogetherSource interface {
 	TogetherStatus() (*TogetherRoom, error)
 	TogetherSync(roomID string) (*TogetherSync, error)
 	TogetherReport(roomID string, command TogetherCommand) error
-	TogetherPlaylist(roomID string, version int64, trackIDs []string) error
+	TogetherPlaylist(roomID string, version int64, playMode string, trackIDs []string) error
 	TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error
 }

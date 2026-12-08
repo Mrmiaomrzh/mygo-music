@@ -1125,7 +1125,7 @@ func TestSettingsSearch(t *testing.T) {
 	if _, ok := tt.Find("Language"); ok {
 		t.Error("shows what it didn't look for")
 	}
-	if _, ok := tt.Find("Even Out Loudness"); ok {
+	if _, ok := tt.Find("Source Gain"); ok {
 		t.Error("shows a row of the same page it didn't look for")
 	}
 
@@ -1138,7 +1138,7 @@ func TestSettingsSearch(t *testing.T) {
 	// By a page's name, all of it.
 	a.settingsQuery = "playback"
 	settled(tt)
-	if _, ok := tt.Find("Even Out Loudness"); !ok {
+	if _, ok := tt.Find("Source Gain"); !ok {
 		t.Errorf("the page's rows aren't there: %q", tt.Texts())
 	}
 
@@ -1157,16 +1157,16 @@ func TestSettingsFoundControlWorks(t *testing.T) {
 	a.settingsQuery = "loudness"
 	tt := ui.NewTester(a.settingsView, 780, 800)
 	settled(tt)
-	was := a.settings.Normalize
+	was := a.settings.AnalyzeLoudness
 	// The row's title is labelled as its switch is: click the switch, at its end.
-	top, ok1 := tt.Find("Even Out Loudness")
-	bottom, ok2 := tt.Find("Keep songs at the same loudness, by what their source measured or as measured here")
+	top, ok1 := tt.Find("Measure Loudness Here")
+	bottom, ok2 := tt.Find("Measure each song as it plays, by EBU R128, and remember it for next time")
 	if !ok1 || !ok2 {
 		t.Fatalf("not found: %q", tt.Texts())
 	}
 	tt.ClickAt(780-28-16-12, (top.Y+bottom.Y+bottom.H)/2)
 	tt.Frame()
-	if a.settings.Normalize == was {
+	if a.settings.AnalyzeLoudness == was {
 		t.Error("the switch did nothing")
 	}
 }
