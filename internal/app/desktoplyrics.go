@@ -22,6 +22,9 @@ type desktopLyrics struct {
 	a        *app
 	win      *mygo.Window
 	saveSize *time.Timer
+	// sung is the position the karaoke colors follow. The view keeps it in
+	// step with playback; a test moves it to move the song on.
+	sung *ui.Signal[time.Duration]
 }
 
 const (
@@ -272,10 +275,58 @@ func (d *desktopLyrics) view() {
 		a.showMain()
 		a.nowPlaying.Set(true)
 	})
+	// pos follows playback closely, and line changes when the line sung does,
+	// so the karaoke colors light word by word without the line being rebuilt,
+	// and the view only waits on line to rebuild it.
+	pos := ui.NewSignal(a.pl.Position())
+	d.sung = pos
+	line := ui.NewSignal(-1)
+	refresh := func() {
+		p := a.pl.Position()
+		lines, _ := a.pl.Lyrics()
+		pos.Set(p)
+		line.Set(lyrics.Index(lines, p))
+	}
+	// stopClock cancels the tick, if one waits.
+	var stopClock func()
+	stop := func() {
+		if stopClock != nil {
+			stopClock()
+			stopClock = nil
+		}
+	}
+	ui.Watch(func() bool {
+		a.settingsRev.Get()
+		return a.ps.playing.Get() && a.settings.DesktopLyrics
+	}, func(live, _ bool) {
+		refresh()
+		stop()
+		if !live {
+			return
+		}
+		var schedule func()
+		schedule = func() {
+			refresh()
+			if !a.pl.Playing() {
+				return
+			}
+			stopClock = c.After(50*time.Millisecond, schedule)
+		}
+		schedule()
+	})
+	ui.OnCleanup(stop)
+	// A seek while paused moves the line sung too.
+	ui.Watch(func() int { return a.ps.seekRev.Get() }, func(int, int) {
+		refresh()
+	})
 	root.Children(func() {
 		// The backdrop and the lyrics follow the settings and the song.
 		ui.Dynamic(func() {
 			a.settingsRev.Get()
+			// Lyrics that load after the window shows must reach it, so read
+			// the revision before their lines are looked at.
+			_ = a.ps.lyricsRev.Get()
+			_ = line.Get()
 			s := &a.settings
 			if s.DesktopLyricsBackdrop > 0 {
 				ui.Box().Style(
@@ -302,10 +353,9 @@ func (d *desktopLyrics) view() {
 					d.trackLine(tr, col, textAlign)
 					return
 				}
-				_ = a.ps.lyricsRev.Get()
-				snap := lyrics.At(lines, a.ps.pos.Get())
+				snap := lyrics.At(lines, pos.Peek())
 				// Before the first line the first one shows, unlit.
-				d.line(snap, col, textAlign)
+				d.line(snap, pos, col, textAlign)
 				if s.DesktopLyricsTranslation && snap.Index >= 0 && snap.Current.Translation != "" {
 					d.small(snap.Current.Translation, desktopTranslationSize, 0.72, col, textAlign)
 				}
@@ -326,13 +376,13 @@ func (d *desktopLyrics) view() {
 
 // line draws the line sung: lit word by word when karaoke is on, and
 // otherwise whole. Before the first line, it shows it unlit.
-func (d *desktopLyrics) line(snap lyrics.Snapshot, col style.Color, textAlign style.Alignment) {
+func (d *desktopLyrics) line(snap lyrics.Snapshot, pos *ui.Signal[time.Duration], col style.Color, textAlign style.Alignment) {
 	s := &d.a.settings
 	size := desktopSize(s.DesktopLyricsSize)
 	font := d.font()
 	lang := lyrics.Lang([]lyrics.Line{snap.Current})
 	if s.DesktopLyricsKaraoke && len(snap.Current.Words) > 0 {
-		d.karaokeLine(snap, lang, font, size, col, textAlign)
+		d.karaokeLine(snap, pos, lang, font, size, col, textAlign)
 		return
 	}
 	alpha := float32(1)
@@ -351,11 +401,28 @@ func (d *desktopLyrics) line(snap lyrics.Snapshot, col style.Color, textAlign st
 	d.effects(e)
 }
 
-func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, lang, font string, size float32, col style.Color, textAlign style.Alignment) {
+// karaokeWord is how lit a word of the line sung is at pos, 0 to 1.
+func karaokeWord(w lyrics.Word, pos time.Duration) float32 {
+	if d := w.End - w.Start; d > 0 {
+		return float32(clampFloat(float64(pos-w.Start)/float64(d), 0, 1))
+	}
+	if pos >= w.Start {
+		return 1
+	}
+	return 0
+}
+
+// karaokeLine draws the line sung with each word lit as it is sung: the
+// colors follow pos, so the line lights smoothly without being rebuilt.
+func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, pos *ui.Signal[time.Duration], lang, font string, size float32, col style.Color, textAlign style.Alignment) {
 	s := &d.a.settings
+	words := snap.Current.Words
+	lit := func(w lyrics.Word) style.Color {
+		return col.Alpha(0.34 + 0.66*karaokeWord(w, pos.Get()))
+	}
 	if s.DesktopLyricsGradient {
 		total := 0
-		for _, w := range snap.Current.Words {
+		for _, w := range words {
 			total += len([]rune(w.Text))
 		}
 		if total == 0 {
@@ -363,10 +430,12 @@ func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, lang, font string, siz
 		}
 		var spans []ui.Span
 		at := 0
-		for wi, w := range snap.Current.Words {
-			lit := float32(0.34 + 0.66*snap.Words[wi])
+		for _, w := range words {
 			for _, r := range w.Text {
-				spans = append(spans, ui.Span{Text: string(r), Style: style.TextColor(d.gradientColor(col, at, total).Alpha(lit))})
+				index, word := at, w
+				spans = append(spans, ui.Span{Text: string(r), Style: style.TextColor(func() style.Color {
+					return d.gradientColor(col, index, total).Alpha(0.34 + 0.66*karaokeWord(word, pos.Get()))
+				})})
 				at++
 			}
 		}
@@ -378,8 +447,11 @@ func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, lang, font string, siz
 		return
 	}
 	e := ui.RichText(func() {
-		for wi, w := range snap.Current.Words {
-			ui.Text(w.Text).Style(style.TextColor(col.Alpha(float32(0.34 + 0.66*snap.Words[wi]))))
+		for _, w := range words {
+			word := w
+			ui.Text(word.Text).Style(style.TextColor(func() style.Color {
+				return lit(word)
+			}))
 		}
 	}).Lang(lang).Style(
 		style.Font(font), style.FontSize(size), style.FontWeight(800),
@@ -452,12 +524,6 @@ func (d *desktopLyrics) font() string {
 		return f
 	}
 	return d.a.settings.FontFamily
-}
-
-// textWidth is the room a line has in the window.
-func (d *desktopLyrics) textWidth() float32 {
-	w, _ := desktopLyricsWindowSize(&d.a.settings)
-	return float32(w - 56)
 }
 
 // toolbar draws the lock, settings and close buttons of the unlocked
