@@ -12,7 +12,7 @@ import (
 func TestTogetherPublishesTheQueueTheRoomStartsFrom(t *testing.T) {
 	a := newTestApp()
 	a.together = newTogether(a)
-	a.settingsPage = "together"
+	a.settingsPage.Set("together")
 	posted := posts(a)
 	type published struct {
 		roomID  string
@@ -71,7 +71,7 @@ func TestTogetherProgressFollowsTheServerClock(t *testing.T) {
 func TestTogetherCreatesAndLeavesARoom(t *testing.T) {
 	a := newTestApp()
 	a.together = newTogether(a)
-	a.settingsPage = "together"
+	a.settingsPage.Set("together")
 	posted := posts(a)
 	left := make(chan string, 1)
 	fake(a).togetherCreate = func() (*music.TogetherRoom, error) {

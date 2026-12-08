@@ -104,7 +104,7 @@ func (a *app) importFont(path string) {
 	}
 	a.settings.FontFamily = family
 	a.settings.FontFile = kept
-	a.toast = Tf("Font %s is ready", family)
+	a.toast.Set(Tf("Font %s is ready", family))
 	a.changed()
 }
 
@@ -121,6 +121,6 @@ func (a *app) fontDir() string {
 
 // fontFailed says why an import didn't work, in the settings window.
 func (a *app) fontFailed(why string) {
-	a.toast = why
+	a.toast.Set(why)
 	a.redraw()
 }

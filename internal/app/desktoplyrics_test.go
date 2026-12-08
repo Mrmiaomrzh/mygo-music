@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,7 +54,7 @@ func TestDesktopLyricsWindowSize(t *testing.T) {
 }
 
 func TestDesktopLyricsGradient(t *testing.T) {
-	from, to := ui.Hex("#ff0000"), ui.Hex("#0000ff")
+	from, to := style.Hex("#ff0000"), style.Hex("#0000ff")
 	if got := desktopGradientColor(from, to, 0, 3); got != from {
 		t.Errorf("the first rune is %v, want %v", got, from)
 	}
@@ -69,10 +70,10 @@ func TestDesktopLyricsGradient(t *testing.T) {
 }
 
 func TestDesktopLyricsColorHex(t *testing.T) {
-	if got := colorHex(ui.Hex("#123456")); got != "#123456" {
+	if got := colorHex(style.Hex("#123456")); got != "#123456" {
 		t.Errorf("colorHex opaque = %q, want #123456", got)
 	}
-	if got := colorHex(ui.Hex("#12345680")); got != "#12345680" {
+	if got := colorHex(style.Hex("#12345680")); got != "#12345680" {
 		t.Errorf("colorHex translucent = %q, want #12345680", got)
 	}
 }

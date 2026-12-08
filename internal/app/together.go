@@ -77,6 +77,15 @@ func (t *togetherState) playMode() string {
 	return "ORDER_LOOP"
 }
 
+// changed shows what Listen Together is doing now in the settings window.
+func (t *togetherState) changed() {
+	if t == nil {
+		return
+	}
+	bump(t.a.togetherRev)
+	t.a.redraw()
+}
+
 func (t *togetherState) setErr(err error) {
 	t.notice = ""
 	if err == nil {
@@ -85,7 +94,7 @@ func (t *togetherState) setErr(err error) {
 		t.err = err.Error()
 	}
 	t.busy = false
-	t.a.redraw()
+	t.changed()
 }
 
 func (t *togetherState) accountID() string {
@@ -104,7 +113,7 @@ func (t *togetherState) copyInvite() {
 	} else {
 		t.err, t.notice = "", T("Invite link copied")
 	}
-	t.a.redraw()
+	t.changed()
 }
 
 func (t *togetherState) create() {
@@ -114,11 +123,11 @@ func (t *togetherState) create() {
 	src := t.source()
 	if src == nil {
 		t.err = T("The source playing doesn't do Listen Together")
-		t.a.redraw()
+		t.changed()
 		return
 	}
 	t.busy, t.err = true, ""
-	t.a.redraw()
+	t.changed()
 	myID := t.accountID()
 	gen := t.gen
 	go func() {
@@ -147,17 +156,17 @@ func (t *togetherState) join(invite string) {
 	invite = strings.TrimSpace(invite)
 	if invite == "" {
 		t.err = T("Paste a Listen Together invite first")
-		t.a.redraw()
+		t.changed()
 		return
 	}
 	src := t.source()
 	if src == nil {
 		t.err = T("The source playing doesn't do Listen Together")
-		t.a.redraw()
+		t.changed()
 		return
 	}
 	t.busy, t.err = true, ""
-	t.a.redraw()
+	t.changed()
 	myID := t.accountID()
 	gen := t.gen
 	go func() {
@@ -199,7 +208,7 @@ func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) 
 	}
 	t.suppressUntil, t.pending = time.Time{}, nil
 	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
-	t.a.redraw()
+	t.changed()
 	if host {
 		// A room with no play command leaves the other side waiting, so say
 		// what is playing before anyone joins.
@@ -226,7 +235,7 @@ func (t *togetherState) leave() {
 	src := t.source()
 	t.stop()
 	t.err, t.busy = "", false
-	t.a.redraw()
+	t.changed()
 	if src != nil {
 		go src.TogetherLeave(roomID)
 	}
@@ -283,7 +292,7 @@ func (t *togetherState) poll(gen int) {
 			t.syncing = false
 			if err != nil {
 				t.err = err.Error()
-				t.a.redraw()
+				t.changed()
 				return
 			}
 			t.applySync(sync)
@@ -314,7 +323,7 @@ func (t *togetherState) heartbeat(gen int) {
 			t.beating = false
 			if err != nil {
 				t.err = err.Error()
-				t.a.redraw()
+				t.changed()
 			}
 		})
 	}()
@@ -385,7 +394,7 @@ func (t *togetherState) report(command, song string, playing bool, pos time.Dura
 			t.reporting = false
 			if err != nil {
 				t.err = err.Error()
-				t.a.redraw()
+				t.changed()
 			}
 		})
 	}()
@@ -416,7 +425,7 @@ func (t *togetherState) publish() {
 			t.publishing = false
 			if err != nil {
 				t.err = err.Error()
-				t.a.redraw()
+				t.changed()
 			}
 		})
 	}()
@@ -534,20 +543,20 @@ func (t *togetherState) refreshRoom(gen int) {
 				if t.missing >= 3 {
 					t.stop()
 					t.err = T("The room has ended")
-					t.a.redraw()
+					t.changed()
 				}
 				return
 			}
 			t.missing = 0
 			t.room = room
-			t.a.redraw()
+			t.changed()
 		})
 	}()
 }
 
 func (a *app) openTogether() {
 	a.openSettings()
-	a.settingsPage = "together"
+	a.settingsPage.Set("together")
 	a.redraw()
 }
 
