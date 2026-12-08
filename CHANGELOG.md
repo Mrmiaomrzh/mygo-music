@@ -12,6 +12,10 @@ All notable changes to MyGo Music are written down here. Versions follow [Semant
 - Playback > Even Out Loudness can now measure each song while it plays, for songs whose source or tags carry no gain.
 - Plugins can ask the host for AES-CBC ciphertext and RSA ciphertext, which NetEase's web endpoints need.
 
+### Changed
+
+- Built on MyGo 1.0: the app redraws only what changed, and Now Playing, the cover, page and playlist caches idle with much less CPU and memory.
+
 ## [0.1.26] - 2026-11-25
 
 ### Added

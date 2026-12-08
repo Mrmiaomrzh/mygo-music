@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mygo-music/internal/i18n"
@@ -74,6 +75,7 @@ func (a *app) changed() {
 		a.desktop.apply()
 	}
 	a.redraw()
+	bump(a.settingsRev)
 }
 
 // systemLanguages are the languages the system prefers; tests replace it.
@@ -101,22 +103,127 @@ func (a *app) setLanguage(code string) {
 	}
 }
 
-// choice is a select of labels, to translate, reporting the index of the one
-// chosen once it changes.
-func choice(c *ui.Context, key, label string, labels []string, at int) (int, bool) {
+// choice is a select of labels, to translate, calling onChange with the index
+// chosen when the user picks another option.
+func choice(key, label string, labels []string, at func() int, onChange func(int)) {
 	names := make([]string, len(labels))
 	for i, l := range labels {
 		names[i] = T(l)
 	}
-	chosen := names[max(at, 0)]
-	if ui.Select(c.Key(key), &chosen, names).Label(label).Width(170).Changed() {
+	chosen := ui.NewSignal(names[max(ui.Untrack(at), 0)])
+	ui.Watch(at, func(i, _ int) {
+		chosen.Set(names[max(i, 0)])
+	})
+	ui.Select(chosen, names).Key(key).Label(label).Style(style.Width(170)).OnChange(func() {
+		v := chosen.Peek()
 		for i, n := range names {
-			if n == chosen {
-				return i, true
+			if n == v {
+				onChange(i)
+				return
 			}
 		}
+	})
+}
+
+// settingsSwitch is a toggle switch kept in sync with get and calling onChange
+// when toggled by the listener.
+func settingsSwitch(key, label string, get func() bool, disabled func() bool, onChange func(bool)) {
+	on := ui.NewSignal(ui.Untrack(get))
+	ui.Watch(get, func(v, _ bool) { on.Set(v) })
+	sw := ui.Switch(on, "").Key(key).Label(label).OnChange(func() {
+		onChange(on.Peek())
+	})
+	if disabled != nil {
+		sw.Disabled(disabled)
 	}
-	return at, false
+}
+
+// choiceOf is a setting that is one of values, shown by labels: get returns
+// the value, and onChange is called with another when the user picks it.
+func choiceOf[V comparable](key, label string, values []V, labels []string, get func() V, onChange func(V)) {
+	at := func() int {
+		v := get()
+		for i, x := range values {
+			if x == v {
+				return i
+			}
+		}
+		return 0
+	}
+	choice(key, label, labels, at, func(i int) {
+		if i >= 0 && i < len(values) {
+			onChange(values[i])
+		}
+	})
+}
+
+// fontChoice is a select of the fonts the app can show, following get, which
+// returns the family chosen, empty for the app's own, and calling onChange with
+// another family.
+func fontChoice(key, label, own string, get func() string, disabled func() bool, onChange func(string)) {
+	options := func(family string) ([]string, string) {
+		names := []string{own}
+		chosen := own
+		if family != "" {
+			chosen = family
+		}
+		for _, f := range ui.FontFamilies() {
+			names = append(names, f.Name)
+		}
+		// A family whose font is gone still shows, so the setting says what
+		// it asks for.
+		if family != "" && !slices.Contains(names, family) {
+			names = append(names, family)
+		}
+		return names, chosen
+	}
+	_, chosen := options(ui.Untrack(get))
+	sel := ui.NewSignal(chosen)
+	opts := ui.NewMemoFunc(func() []string {
+		names, _ := options(get())
+		return names
+	}, slices.Equal)
+	ui.Watch(get, func(family, _ string) {
+		if _, c := options(family); c != sel.Peek() {
+			sel.Set(c)
+		}
+	})
+	w := ui.Select(sel, opts).Key(key).Label(label).Style(style.Width(180)).OnChange(func() {
+		if v := sel.Peek(); v == own {
+			onChange("")
+		} else {
+			onChange(v)
+		}
+	})
+	if disabled != nil {
+		w.Disabled(disabled)
+	}
+}
+
+// colorChoice is the picker for a color setting, following get and calling
+// onChange with the color picked.
+func colorChoice(key, label string, get func() style.Color, disabled func() bool, onChange func(style.Color)) {
+	col := ui.NewSignal(ui.Untrack(get))
+	ui.Watch(get, func(c, _ style.Color) { col.Set(c) })
+	w := ui.ColorWell(col).Key(key).Label(label).OnChange(func() {
+		onChange(col.Peek())
+	})
+	if disabled != nil {
+		w.Disabled(disabled)
+	}
+}
+
+// numberChoice is a number setting, following get and calling onChange with
+// the number typed.
+func numberChoice(key, label string, get func() float64, lo, hi, step float64, disabled func() bool, onChange func(float64)) {
+	v := ui.NewSignal(ui.Untrack(get))
+	ui.Watch(get, func(n, _ float64) { v.Set(n) })
+	f := ui.NumberInput(v, lo, hi, step).Key(key).Label(label).Style(style.Width(142)).OnChange(func() {
+		onChange(v.Peek())
+	})
+	if disabled != nil {
+		f.Disabled(disabled)
+	}
 }
 
 // settingsRow is a setting of the settings window: what it is, what it means,
@@ -144,78 +251,172 @@ func settingsMatch(query string, texts ...string) bool {
 	return false
 }
 
-func (a *app) settingsView(c *ui.Context) {
-	t := *c.Theme()
-	p := paletteFor(&t)
-	useAccent(&t, p)
-	t.Font = a.settings.FontFamily
-	c.SetTheme(&t)
-	c.Root().Background(p.bg)
-	c.OnShortcut(ui.Cmd, ui.KeyW, func() { a.settingsWin.Close() })
-	c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.settingsSearchBox.Focus(c) })
-
-	sections := a.settingsSections(c, p)
-	current := sections[0]
-	for _, sec := range sections {
-		if sec.id == a.settingsPage {
-			current = sec
-		}
+func (a *app) settingsView() {
+	c := ui.Current()
+	light, dark := appThemes()
+	if font := a.settings.FontFamily; font != "" {
+		light.Font, dark.Font = font, font
 	}
-	query := strings.ToLower(strings.TrimSpace(a.settingsQuery))
+	c.SetThemes(light, dark)
+	p := a.pal
+	c.Root().Style(style.Background(p.bg))
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if a.settingsWin != nil {
+			a.settingsWin.Close()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() { a.settingsSearchBox.Focus() })
 
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+	queryMemo := ui.NewMemo(func() string {
+		return strings.ToLower(strings.TrimSpace(a.settingsQuery.Get()))
+	})
+	langMemo := ui.NewMemo(func() string {
+		a.settingsRev.Get()
+		return a.settings.Language
+	})
+
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
 		// Under the window buttons where they sit over the sidebar. Where nothing
 		// takes the press, it moves the window, as the title bar it reaches into would.
-		top := float32(14)
-		if c.TitleBar().Left > 0 {
-			top = topBar(c) + 4
-		}
-		ui.Column(c).Width(settingsSidebarWidth).Shrink(0).Padding(top, 12, 14, 12).Gap(2).Background(p.sidebar).DragWindow().Children(func() {
-			a.settingsSearch(c, p)
-			for _, sec := range sections {
-				a.settingsNavItem(c, p, sec, query == "" && sec.id == current.id)
+		ui.Column().Style(
+			style.Width(settingsSidebarWidth), style.NoShrink(true),
+			style.Padding(14, 12, 14, 12),
+			style.PaddingTop(func() float32 {
+				if c.TitleBar().Get().Left > 0 {
+					return topBar() + 4
+				}
+				return 14
+			}),
+			style.Gap(2), style.Background(p.sidebar),
+		).DragWindow().Children(func() {
+			a.settingsSearch(p)
+			type navKey struct {
+				lang    string
+				libsRev int
 			}
+			nk := ui.NewMemo(func() navKey {
+				return navKey{lang: langMemo.Get(), libsRev: a.libsRev.Get()}
+			})
+			ui.DynamicOn(nk.Get, func(_ navKey) {
+				sections := a.settingsSections(p)
+				for _, sec := range sections {
+					s := sec
+					selected := ui.NewMemo(func() bool {
+						if queryMemo.Get() != "" {
+							return false
+						}
+						cur := sections[0].id
+						page := a.settingsPage.Get()
+						for _, x := range sections {
+							if x.id == page {
+								cur = x.id
+								break
+							}
+						}
+						return s.id == cur
+					})
+					a.settingsNavItem(p, s, selected)
+				}
+			})
 		})
-		ui.Box(c).Width(1).Shrink(0).Background(p.hairline)
+		ui.Box().Style(style.Width(1), style.NoShrink(true), style.Background(p.hairline))
+
 		// The page's title is in the header, the strip the window buttons leave. What
 		// scrolls goes under a hard edge there, showing only once there's something under it.
-		pad := max(24, topBar(c)+6)
-		ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Scroll(c.Key(current.id+"\x00"+query)).Fill().Padding(pad, 28, 32, 28).Gap(8).Children(func() {
-				mark := ui.Box(c.Key("start-mark")).Height(0).Bounds()
-				if mark.W > 0 {
-					a.settingsUnderTop = mark.Y < pad-0.5
+		pad := max(24, topBar()+6)
+		headerHovered := ui.NewSignal(false)
+		underTop := ui.NewMemo(func() bool {
+			return a.settingsScroll.Y() > 0.5
+		})
+		ui.Watch(underTop.Get, func(u, _ bool) { a.settingsUnderTop = u })
+
+		ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			type contentKey struct {
+				page        string
+				query       string
+				lang        string
+				libsRev     int
+				cacheUsed   int64
+				capRev      int
+				updaterRev  int
+				togetherRev int
+			}
+			ck := ui.NewMemo(func() contentKey {
+				capRev := 0
+				if a.captions.rev != nil {
+					capRev = a.captions.rev.Get()
 				}
-				if query == "" {
-					a.settingsGroup(c, p, current, "", "")
-					return
+				return contentKey{
+					page:        a.settingsPage.Get(),
+					query:       queryMemo.Get(),
+					lang:        langMemo.Get(),
+					libsRev:     a.libsRev.Get(),
+					cacheUsed:   a.cacheUsed.Get(),
+					capRev:      capRev,
+					updaterRev:  a.updaterRev.Get(),
+					togetherRev: a.togetherRev.Get(),
 				}
-				found := false
+			})
+			ui.DynamicOn(ck.Get, func(k contentKey) {
+				sections := a.settingsSections(p)
+				current := sections[0]
 				for _, sec := range sections {
-					if a.settingsFinds(sec, query) {
-						found = true
-						a.settingsGroup(c, p, sec, sec.title, query)
+					if sec.id == k.page {
+						current = sec
 					}
 				}
-				if !found {
-					ui.Text(c, T("No settings found")).FontSize(13.5).TextColor(p.muted).Margin(8, 4, 0, 4)
-				}
+				a.settingsScroll.ScrollTo(0, 0)
+				ui.ScrollView().Key(current.id+"\x00"+k.query).TrackScroll(a.settingsScroll).Style(
+					style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad, 28, 32, 28), style.Gap(8),
+				).Children(func() {
+					if k.query == "" {
+						a.settingsGroup(p, current, "", "")
+						return
+					}
+					found := false
+					for _, sec := range sections {
+						if a.settingsFinds(sec, k.query) {
+							found = true
+							a.settingsGroup(p, sec, sec.title, k.query)
+						}
+					}
+					if !found {
+						ui.Text(T("No settings found")).Style(style.FontSize(13.5), style.TextColor(p.muted), style.Margin(8, 4, 0, 4))
+					}
+				})
 			})
-			edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(topBar(c)).DragWindow().
-				Material(glass.ScrollEdge{Hard: true, Background: p.bg})
-			title := current.title
-			if query != "" {
-				title = T("Search Results")
-			}
+
+			edge := ui.Box().Key("top-edge").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Height(topBar()),
+				ui.LiveOpacity(edgeShown(func() bool { return underTop.Get() || headerHovered.Get() })),
+			).DragWindow().Material(glass.ScrollEdge{Hard: true, Background: p.bg})
+			_ = edge
+
 			// The + keeps clear of the window buttons where they sit at the
 			// right (Linux, Windows).
-			right := max(32, c.TitleBar().Right+12)
-			header := ui.Row(c.Key("header")).Absolute().Top(0).Left(0).Right(0).Height(topBar(c)).Padding(0, right, 0, 32).AlignItems(ui.Center).DragWindow()
+			header := ui.Row().Key("header").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Height(topBar()),
+				style.Padding(0, 32, 0, 32),
+				style.PaddingRight(func() float32 { return max(32, c.TitleBar().Get().Right+12) }),
+				style.Align(style.Center),
+			).DragWindow().OnHover(func(in bool) { headerHovered.Set(in) })
 			header.Children(func() {
-				ui.Text(c, title).FontSize(15).FontWeight(700).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(func() string {
+					langMemo.Get()
+					a.libsRev.Get()
+					if queryMemo.Get() != "" {
+						return T("Search Results")
+					}
+					sections := a.settingsSections(p)
+					page := a.settingsPage.Get()
+					for _, sec := range sections {
+						if sec.id == page {
+							return sec.title
+						}
+					}
+					return sections[0].title
+				}).Style(style.FontSize(15), style.FontWeight(700), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			})
-			// The pointer over it brings the edge up too, as AppKit's does.
-			edge.Opacity(edgeShown(edge, a.settingsUnderTop || header.Hovered()))
 		})
 	})
 }
@@ -224,43 +425,69 @@ func (a *app) settingsView(c *ui.Context) {
 const settingsSidebarWidth = 200
 
 // settingsSearch is the field that finds settings across all the pages.
-func (a *app) settingsSearch(c *ui.Context, p palette) {
-	field := ui.Row(c).Height(30).Radius(8).AlignItems(ui.Stretch).Margin(0, 0, 10, 0)
-	if c.Focused(a.settingsSearchBox) {
-		field.Background(p.bg).Shadow(0, 0, 0, 3, p.accent.Alpha(0.25)).Border(1, p.accent)
-	} else {
-		field.Background(p.hover).Border(1, p.hairline)
-	}
+func (a *app) settingsSearch(p palette) {
+	focused := ui.NewSignal(false)
+	field := ui.Row().Style(
+		style.Height(30), style.Radius(8), style.Align(style.Stretch), style.Margin(0, 0, 10, 0),
+		style.BorderWidth(1),
+		style.Dynamic(func() style.Attr {
+			if focused.Get() {
+				return style.Of(
+					style.Background(p.bg),
+					style.Shadow(style.BoxShadow{Spread: 3, Color: p.accent.Alpha(0.25)}),
+					style.BorderColor(p.accent),
+				)
+			}
+			return style.Of(
+				style.Background(p.hover),
+				style.BorderColor(p.hairline),
+			)
+		}),
+	)
 	field.Children(func() {
 		// The input fills the field, under its icon, so a click anywhere on
 		// the field focuses it.
-		ui.TextInputBase(c.Key("search"), &a.settingsQuery).Bind(&a.settingsSearchBox).Grow(1).MinWidth(0).PaddingStart(29).PaddingEnd(9).
-			Placeholder(T("Search")).FontSize(13).Label(T("Search Settings"))
-		ui.Icon(c, iconSearch).Size(13, 13).TextColor(p.muted).Absolute().Left(9).Top(7.5).IgnoreInput(true)
+		ui.TextInputBase(a.settingsQuery).
+			Placeholder(func() string { a.settingsRev.Get(); return T("Search") }).
+			Key("search").
+			Ref(&a.settingsSearchBox).
+			Style(style.Grow(1), style.MinWidth(0), style.PaddingStart(29), style.PaddingEnd(9), style.FontSize(13)).
+			Label(func() string { a.settingsRev.Get(); return T("Search Settings") }).
+			OnFocus(func(f bool) { focused.Set(f) })
+		ui.Icon(iconSearch).Style(style.Width(13), style.Height(13), style.TextColor(p.muted), style.Position(style.Absolute), style.Left(9), style.Top(7.5)).IgnoreInput(true)
 	})
 }
 
 // settingsNavItem opens a page of the settings, leaving a search.
-func (a *app) settingsNavItem(c *ui.Context, p palette, sec settingsSection, selected bool) {
-	b := ui.ButtonBase(c.Key(sec.id)).Height(32).PaddingX(9).Gap(9).Radius(8).AlignItems(ui.Center).Justify(ui.Start).
-		FocusRing(false).Label(sec.title)
-	switch {
-	case selected:
-		b.Background(p.press)
-	case b.Hovered():
-		b.Background(p.hover)
-	}
-	color := p.muted
-	if selected {
-		color = p.accent
-	}
+func (a *app) settingsNavItem(p palette, sec settingsSection, selected *ui.Memo[bool]) {
+	b := ui.ButtonBase().Key(sec.id).Style(
+		style.Height(32), style.Padding(0, 9, 0, 9), style.Gap(9), style.Radius(8), style.Align(style.Center), style.Justify(style.Start),
+		style.Dynamic(func() style.Attr {
+			if selected.Get() {
+				return style.Of(
+					style.Background(p.press),
+					style.Hover(style.Background(p.press)),
+				)
+			}
+			return style.Of(
+				style.Background(style.Transparent),
+				style.Hover(style.Background(p.hover)),
+			)
+		}),
+	).FocusRing(false).Label(sec.title)
 	b.Children(func() {
-		ui.Icon(c, sec.icon).Size(15, 15).TextColor(color)
-		ui.Text(c, sec.title).FontSize(13).FontWeight(500).SingleLine().Shrink(1).MinWidth(0)
+		ui.Icon(sec.icon).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color {
+			if selected.Get() {
+				return p.accent
+			}
+			return p.muted
+		}))
+		ui.Text(sec.title).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 	})
-	if b.Clicked() {
-		a.settingsPage, a.settingsQuery = sec.id, ""
-	}
+	b.OnClick(func() {
+		a.settingsPage.Set(sec.id)
+		a.settingsQuery.Set("")
+	})
 }
 
 // settingsFinds reports whether a search finds anything in a section: all of it,
@@ -280,15 +507,15 @@ func (a *app) settingsFinds(sec settingsSection, query string) bool {
 
 // settingsGroup draws a section's rows, those a search finds if there is one,
 // under its title if it has one.
-func (a *app) settingsGroup(c *ui.Context, p palette, sec settingsSection, title, query string) {
+func (a *app) settingsGroup(p palette, sec settingsSection, title, query string) {
 	if title != "" {
-		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.muted).Margin(14, 4, 4, 4)
+		ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.muted), style.Margin(14, 4, 4, 4))
 	}
 	all := query == "" || settingsMatch(query, sec.title)
-	ui.Column(c.Key(sec.id)).Radius(12).Background(p.bg).Border(1, p.hairline).Dividers(1, p.hairline).Children(func() {
+	ui.Column().Key(sec.id).Style(style.Radius(12), style.Background(p.bg), style.BorderWidth(1), style.BorderColor(p.hairline)).Dividers(style.Rule{Width: 1, Color: p.hairline}).Children(func() {
 		sec.build(func(label, desc string, control func()) {
 			if all || settingsMatch(query, label, desc) {
-				settingsRowView(c, p, label, desc, control)
+				settingsRowView(p, label, desc, control)
 			}
 		}, func(text string, draw func()) {
 			if all || settingsMatch(query, text) {
@@ -300,12 +527,12 @@ func (a *app) settingsGroup(c *ui.Context, p palette, sec settingsSection, title
 
 // settingsRowView is a row of the settings: what it is, said under it, and its
 // control at the end.
-func settingsRowView(c *ui.Context, p palette, label, desc string, control func()) {
-	ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, label).FontSize(13.5).FontWeight(500)
+func settingsRowView(p palette, label, desc string, control func()) {
+	ui.Row().Style(style.Padding(12, 16), style.Gap(16), style.Align(style.Center), style.MinHeight(48)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Text(label).Style(style.FontSize(13.5), style.FontWeight(500))
 			if desc != "" {
-				ui.Text(c, desc).FontSize(12).TextColor(p.muted).LineHeight(1.4)
+				ui.Text(desc).Style(style.FontSize(12), style.TextColor(p.muted), style.LineHeight(1.4))
 			}
 		})
 		control()
@@ -313,7 +540,7 @@ func settingsRowView(c *ui.Context, p palette, label, desc string, control func(
 }
 
 // settingsSections are the pages of the settings, those that apply here.
-func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
+func (a *app) settingsSections(p palette) []settingsSection {
 	s := &a.settings
 	var sections []settingsSection
 	add := func(id, title string, icon *ui.SVG, build func(row settingsRow, block settingsBlock)) {
@@ -324,111 +551,123 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 		row(T("Language"), "", func() {
 			follow := T("Follow System")
 			names := []string{follow}
-			chosen := follow
+			nameOf := func(code string) string {
+				for _, l := range i18n.Languages {
+					if l.Code == code {
+						return l.Name
+					}
+				}
+				return follow
+			}
 			for _, l := range i18n.Languages {
 				names = append(names, l.Name)
-				if l.Code == s.Language {
-					chosen = l.Name
-				}
 			}
-			if ui.Select(c.Key("language"), &chosen, names).Label(T("Language")).Width(170).Changed() {
+			chosen := ui.NewSignal(nameOf(s.Language))
+			ui.Watch(func() string { a.settingsRev.Get(); return nameOf(s.Language) }, func(v, _ string) { chosen.Set(v) })
+			ui.Select(chosen, names).Key("language").Label(T("Language")).Style(style.Width(170)).OnChange(func() {
+				v := chosen.Peek()
 				code := i18n.System
 				for _, l := range i18n.Languages {
-					if l.Name == chosen {
+					if l.Name == v {
 						code = l.Code
+						break
 					}
 				}
 				a.setLanguage(code)
-			}
+			})
 		})
 		row(T("Appearance"), "", func() {
 			modes := []string{"system", "light", "dark"}
-			i := 0
-			for k, m := range modes {
-				if m == s.Appearance {
-					i = k
+			idxOf := func() int {
+				a.settingsRev.Get()
+				for k, m := range modes {
+					if m == s.Appearance {
+						return k
+					}
 				}
+				return 0
 			}
-			if segmented(c.Key("appearance"), &i, T("System"), T("Light"), T("Dark")) {
+			sel := ui.NewSignal(ui.Untrack(idxOf))
+			ui.Watch(idxOf, func(i, _ int) { sel.Set(i) })
+			segmented(sel, func(i int) {
 				s.Appearance = modes[i]
 				a.changed()
-			}
+			}, T("System"), T("Light"), T("Dark"))
 		})
 		row(T("Text Size"), T("How large the app's text and controls show"), func() {
 			labels := make([]string, len(uiScales))
-			at := 0
+			values := make([]float64, len(uiScales))
 			for i, sc := range uiScales {
 				labels[i] = sc.label
-				if sc.scale == s.UIScale {
-					at = i
-				}
+				values[i] = sc.scale
 			}
-			if i, ok := choice(c, "ui-scale", T("Text Size"), labels, at); ok {
-				s.UIScale = uiScales[i].scale
+			choiceOf("ui-scale", T("Text Size"), values, labels, func() float64 {
+				a.settingsRev.Get()
+				return s.UIScale
+			}, func(v float64) {
+				s.UIScale = v
 				a.changed()
-			}
+			})
 		})
 		row(T("Font"), T("The typeface of the app's text, from this computer or a file you import"), func() {
-			system := T("System")
-			names := []string{system}
-			chosen := system
-			if s.FontFamily != "" {
-				chosen = s.FontFamily
-			}
-			for _, family := range ui.FontFamilies() {
-				names = append(names, family.Name)
-			}
-			// A family whose font is gone still shows, so the setting says
-			// what it asks for.
-			if s.FontFamily != "" && !slices.Contains(names, s.FontFamily) {
-				names = append(names, s.FontFamily)
-			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Select(c.Key("font-family"), &chosen, names).Label(T("Font")).Width(180).Changed() {
-					if chosen == system {
-						s.FontFamily = ""
-					} else {
-						s.FontFamily = chosen
-					}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				fontChoice("font-family", T("Font"), T("System"), func() string {
+					a.settingsRev.Get()
+					return s.FontFamily
+				}, nil, func(family string) {
+					s.FontFamily = family
 					a.changed()
-				}
-				if ui.Button(c.Key("import-font"), T("Import")).Height(28).PaddingX(12).Radius(7).Clicked() {
+				})
+				ui.Button(T("Import")).Key("import-font").Style(style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(7)).OnClick(func() {
 					pickFont(a, a.importFont)
-				}
+				})
 			})
 		})
 		row(T("Now Playing Style"), T("Show the song playing as its cover, or as a record or a cassette turning as it plays"), func() {
 			labels := make([]string, len(playerStyles))
-			at := 0
 			for i, ps := range playerStyles {
 				labels[i] = ps.label
-				if ps.id == s.PlayerStyle {
-					at = i
-				}
 			}
-			if i, ok := choice(c, "player-style", T("Now Playing Style"), labels, at); ok {
+			choice("player-style", T("Now Playing Style"), labels, func() int {
+				a.settingsRev.Get()
+				for i, ps := range playerStyles {
+					if ps.id == s.PlayerStyle {
+						return i
+					}
+				}
+				return 0
+			}, func(i int) {
 				s.PlayerStyle = playerStyles[i].id
 				a.changed()
-				go retroBitmaps() // rendered before Now Playing shows them
-			}
+				switch s.PlayerStyle {
+				case "vinyl":
+					go vinylBitmaps() // rendered before Now Playing shows it
+				case "cassette":
+					go cassetteBitmaps()
+				}
+			})
 		})
 		// Only on macOS: elsewhere the icon is always in the notification
 		// area.
 		if runtime.GOOS == "darwin" {
 			row(T("App Icon"), T("Shown in the menu bar, it opens the window again after you close it"), func() {
 				labels := make([]string, len(appIcons))
-				at := 0
 				for i, ic := range appIcons {
 					labels[i] = ic.label
-					if ic.id == s.AppIcon {
-						at = i
-					}
 				}
-				if i, ok := choice(c, "app-icon", T("App Icon"), labels, at); ok {
+				choice("app-icon", T("App Icon"), labels, func() int {
+					a.settingsRev.Get()
+					for i, ic := range appIcons {
+						if ic.id == s.AppIcon {
+							return i
+						}
+					}
+					return 0
+				}, func(i int) {
 					s.AppIcon = appIcons[i].id
 					a.changed()
 					a.changeAppIcon()
-				}
+				})
 			})
 		}
 	})
@@ -437,205 +676,215 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 	if a.notch != nil {
 		add("notch", T("Notch Player"), iconLaptop, func(row settingsRow, block settingsBlock) {
 			row(T("Show the Notch Player"), T("A small player at the notch on top of the screen, which opens as the pointer rests on it"), func() {
-				if ui.Switch(c.Key("notch"), &s.Notch).Label(T("Show the Notch Player")).Changed() {
-					a.changed()
-				}
+				settingsSwitch("notch", T("Show the Notch Player"),
+					func() bool { a.settingsRev.Get(); return s.Notch },
+					nil,
+					func(v bool) { s.Notch = v; a.changed() })
 			})
 			row(T("Show Activity While Playing"), T("The cover and levels beside the notch, which can cover menu bar icons there"), func() {
-				if ui.Switch(c.Key("activity"), &s.NotchActivity).Label(T("Show Activity While Playing")).Disabled(!s.Notch).Changed() {
-					a.changed()
-				}
+				settingsSwitch("activity", T("Show Activity While Playing"),
+					func() bool { a.settingsRev.Get(); return s.NotchActivity },
+					func() bool { a.settingsRev.Get(); return !s.Notch },
+					func(v bool) { s.NotchActivity = v; a.changed() })
 			})
 			row(T("Keep It Showing Without a Notch"), T("When off, move the pointer to the top center of the screen to bring it up, without covering the menu bar"), func() {
-				if ui.Switch(c.Key("virtual"), &s.NotchVirtual).Label(T("Keep It Showing Without a Notch")).Disabled(!s.Notch).Changed() {
-					a.changed()
-				}
+				settingsSwitch("virtual", T("Keep It Showing Without a Notch"),
+					func() bool { a.settingsRev.Get(); return s.NotchVirtual },
+					func() bool { a.settingsRev.Get(); return !s.Notch },
+					func(v bool) { s.NotchVirtual = v; a.changed() })
 			})
 		})
 	}
 
 	add("desktop-lyrics", T("Desktop Lyrics"), iconLyrics, func(row settingsRow, block settingsBlock) {
 		row(T("Show Desktop Lyrics"), T("Show the lyrics of the song playing over other apps, on top of the desktop"), func() {
-			if ui.Switch(c.Key("desktop-lyrics"), &s.DesktopLyrics).Label(T("Show Desktop Lyrics")).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics", T("Show Desktop Lyrics"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyrics },
+				nil,
+				func(v bool) { s.DesktopLyrics = v; a.changed() })
 		})
 		row(T("Lock Desktop Lyrics"), T("Let clicks pass through them, so they don't get in the way of what's under them"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-locked"), &s.DesktopLyricsLocked).Label(T("Lock Desktop Lyrics")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-locked", T("Lock Desktop Lyrics"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsLocked },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsLocked = v; a.changed() })
 		})
 		row(T("Font"), T("The typeface of the lyrics, from the app's own or another"), func() {
-			appFont := T("App Font")
-			names := []string{appFont}
-			chosen := appFont
-			if s.DesktopLyricsFont != "" {
-				chosen = s.DesktopLyricsFont
-			}
-			for _, family := range ui.FontFamilies() {
-				names = append(names, family.Name)
-			}
-			if s.DesktopLyricsFont != "" && !slices.Contains(names, s.DesktopLyricsFont) {
-				names = append(names, s.DesktopLyricsFont)
-			}
-			if ui.Select(c.Key("desktop-lyrics-font"), &chosen, names).Label(T("Font")).Width(180).Disabled(!s.DesktopLyrics).Changed() {
-				if chosen == appFont {
-					s.DesktopLyricsFont = ""
-				} else {
-					s.DesktopLyricsFont = chosen
-				}
+			fontChoice("desktop-lyrics-font", T("Font"), T("App Font"), func() string {
+				a.settingsRev.Get()
+				return s.DesktopLyricsFont
+			}, func() bool { a.settingsRev.Get(); return !s.DesktopLyrics }, func(family string) {
+				s.DesktopLyricsFont = family
 				a.changed()
-			}
+			})
 		})
 		row(T("Text Size"), T("How large the lyrics show"), func() {
 			labels := make([]string, len(desktopSizes))
-			at := 3
+			values := make([]float64, len(desktopSizes))
 			for i, sz := range desktopSizes {
 				labels[i] = sz.label
-				if sz.size == s.DesktopLyricsSize {
-					at = i
-				}
+				values[i] = sz.size
 			}
-			if i, ok := choice(c, "desktop-lyrics-size", T("Text Size"), labels, at); ok {
-				s.DesktopLyricsSize = desktopSizes[i].size
+			choiceOf("desktop-lyrics-size", T("Text Size"), values, labels, func() float64 {
+				a.settingsRev.Get()
+				return s.DesktopLyricsSize
+			}, func(v float64) {
+				s.DesktopLyricsSize = v
 				a.changed()
-			}
+			})
 		})
 		row(T("Window Size"), T("Drag the edges of the box to resize it, or set its size here"), func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.NumberInput(c.Key("desktop-lyrics-width"), &s.DesktopLyricsWidth, desktopLyricsMinW, desktopLyricsMaxW, 10).
-					Label(T("Width")).Width(142).Changed() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				numberChoice("desktop-lyrics-width", T("Width"), func() float64 {
+					a.settingsRev.Get()
+					return s.DesktopLyricsWidth
+				}, desktopLyricsMinW, desktopLyricsMaxW, 10, nil, func(v float64) {
+					s.DesktopLyricsWidth = v
 					a.changed()
-				}
-				ui.Text(c, "×").FontSize(12).TextColor(p.muted)
-				if ui.NumberInput(c.Key("desktop-lyrics-height"), &s.DesktopLyricsHeight, desktopLyricsMinH, desktopLyricsMaxH, 10).
-					Label(T("Height")).Width(142).Changed() {
+				})
+				ui.Text("×").Style(style.FontSize(12), style.TextColor(p.muted))
+				numberChoice("desktop-lyrics-height", T("Height"), func() float64 {
+					a.settingsRev.Get()
+					return s.DesktopLyricsHeight
+				}, desktopLyricsMinH, desktopLyricsMaxH, 10, nil, func(v float64) {
+					s.DesktopLyricsHeight = v
 					a.changed()
-				}
+				})
 			})
 		})
 		row(T("Color"), T("The color of the lyrics, or any color picked"), func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				labels := make([]string, len(desktopColors))
-				at := 0
+				values := make([]string, len(desktopColors))
 				for i, col := range desktopColors {
 					labels[i] = col.label
-					if col.value == s.DesktopLyricsColor {
-						at = i
-					}
+					values[i] = col.value
 				}
-				if i, ok := choice(c, "desktop-lyrics-color", T("Color"), labels, at); ok {
-					s.DesktopLyricsColor = desktopColors[i].value
+				choiceOf("desktop-lyrics-color", T("Color"), values, labels, func() string {
+					a.settingsRev.Get()
+					return s.DesktopLyricsColor
+				}, func(v string) {
+					s.DesktopLyricsColor = v
 					a.changed()
-				}
-				col := desktopColor(s.DesktopLyricsColor)
-				if ui.ColorWell(c.Key("desktop-lyrics-color-picker"), &col).Label(T("Custom")).Changed() {
-					s.DesktopLyricsColor = colorHex(col)
+				})
+				colorChoice("desktop-lyrics-color-picker", T("Custom"), func() style.Color {
+					a.settingsRev.Get()
+					return desktopColor(s.DesktopLyricsColor)
+				}, nil, func(c style.Color) {
+					s.DesktopLyricsColor = colorHex(c)
 					a.changed()
-				}
+				})
 			})
 		})
 		row(T("Gradient"), T("Blend the lyrics from their color into a second one, left to right"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-gradient"), &s.DesktopLyricsGradient).Label(T("Gradient")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-gradient", T("Gradient"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsGradient },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsGradient = v; a.changed() })
 		})
 		row(T("Second Color"), T("The color the gradient ends in"), func() {
-			col := desktopColor2(s.DesktopLyricsColor2)
-			if ui.ColorWell(c.Key("desktop-lyrics-second-color"), &col).Label(T("Second Color")).
-				Disabled(!s.DesktopLyrics || !s.DesktopLyricsGradient).Changed() {
-				s.DesktopLyricsColor2 = colorHex(col)
+			colorChoice("desktop-lyrics-second-color", T("Second Color"), func() style.Color {
+				a.settingsRev.Get()
+				return desktopColor2(s.DesktopLyricsColor2)
+			}, func() bool { a.settingsRev.Get(); return !s.DesktopLyrics || !s.DesktopLyricsGradient }, func(c style.Color) {
+				s.DesktopLyricsColor2 = colorHex(c)
 				a.changed()
-			}
+			})
 		})
 		row(T("Backdrop"), T("A dark band behind the lyrics, so they stay readable over a bright wallpaper"), func() {
-			labels := []string{T("Off"), T("Light"), T("Dark")}
+			labels := []string{"Off", "Light", "Dark"}
 			values := []float64{0, 0.28, 0.5}
-			at := 0
-			for i, v := range values {
-				if v == s.DesktopLyricsBackdrop {
-					at = i
-				}
-			}
-			if i, ok := choice(c, "desktop-lyrics-backdrop", T("Backdrop"), labels, at); ok {
-				s.DesktopLyricsBackdrop = values[i]
+			choiceOf("desktop-lyrics-backdrop", T("Backdrop"), values, labels, func() float64 {
+				a.settingsRev.Get()
+				return s.DesktopLyricsBackdrop
+			}, func(v float64) {
+				s.DesktopLyricsBackdrop = v
 				a.changed()
-			}
+			})
 		})
 		row(T("Alignment"), "", func() {
-			labels := []string{T("Left"), T("Center"), T("Right")}
-			at := 1
-			for i, v := range []string{"left", "center", "right"} {
-				if v == s.DesktopLyricsAlign {
-					at = i
-				}
-			}
-			if i, ok := choice(c, "desktop-lyrics-align", T("Alignment"), labels, at); ok {
-				s.DesktopLyricsAlign = []string{"left", "center", "right"}[i]
+			labels := []string{"Left", "Center", "Right"}
+			values := []string{"left", "center", "right"}
+			choiceOf("desktop-lyrics-align", T("Alignment"), values, labels, func() string {
+				a.settingsRev.Get()
+				return s.DesktopLyricsAlign
+			}, func(v string) {
+				s.DesktopLyricsAlign = v
 				a.changed()
-			}
+			})
 		})
 		row(T("Outline"), T("Draw an outline around the lyrics"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-stroke"), &s.DesktopLyricsStroke).Label(T("Outline")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-stroke", T("Outline"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsStroke },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsStroke = v; a.changed() })
 		})
 		row(T("Shadow"), T("Draw a shadow under the lyrics"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-shadow"), &s.DesktopLyricsShadow).Label(T("Shadow")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-shadow", T("Shadow"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsShadow },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsShadow = v; a.changed() })
 		})
 		row(T("Show Translation"), T("Show the translation of the line sung, under it"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-translation"), &s.DesktopLyricsTranslation).Label(T("Show Translation")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-translation", T("Show Translation"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsTranslation },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsTranslation = v; a.changed() })
 		})
 		row(T("Show the Next Line"), T("Show the line after the one sung, smaller"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-next"), &s.DesktopLyricsNext).Label(T("Show the Next Line")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-next", T("Show the Next Line"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsNext },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsNext = v; a.changed() })
 		})
 		row(T("Light Up Word by Word"), T("Light the line sung word by word, when its lyrics have the timing"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-karaoke"), &s.DesktopLyricsKaraoke).Label(T("Light Up Word by Word")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-karaoke", T("Light Up Word by Word"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsKaraoke },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsKaraoke = v; a.changed() })
 		})
 		row(T("Keep Them While Paused"), T("Leave the lyrics showing while the song is paused"), func() {
-			if ui.Switch(c.Key("desktop-lyrics-paused"), &s.DesktopLyricsKeepPaused).Label(T("Keep Them While Paused")).Disabled(!s.DesktopLyrics).Changed() {
-				a.changed()
-			}
+			settingsSwitch("desktop-lyrics-paused", T("Keep Them While Paused"),
+				func() bool { a.settingsRev.Get(); return s.DesktopLyricsKeepPaused },
+				func() bool { a.settingsRev.Get(); return !s.DesktopLyrics },
+				func(v bool) { s.DesktopLyricsKeepPaused = v; a.changed() })
 		})
 	})
 
 	if a.together != nil && a.library != nil && a.library.can("togetherCreate") {
 		tg := a.together
 		add("together", T("Listen Together"), iconUser, func(row settingsRow, block settingsBlock) {
-			if !tg.active() {
+			room := tg.room
+			if room == nil {
 				row(T("Start a Room"), T("Create a room and invite someone to listen with you"), func() {
-					if ui.Button(c.Key("together-create"), T("Create")).Disabled(tg.busy).Clicked() {
+					ui.Button(T("Create")).Key("together-create").Disabled(func() bool { return tg.busy }).OnClick(func() {
 						tg.create()
-					}
+					})
 				})
 				row(T("Join a Room"), T("Paste the invite link, or the room and inviter IDs"), func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.TextInput(c.Key("together-invite"), &tg.invite).Placeholder(T("Invite Link")).Label(T("Invite Link")).FontSize(13).Width(230)
-						if ui.Button(c.Key("together-join"), T("Join")).Disabled(tg.busy).Clicked() {
-							tg.join(tg.invite)
-						}
+					invite := ui.NewSignal(tg.invite)
+					ui.Watch(func() string { a.togetherRev.Get(); return tg.invite }, func(v, _ string) { invite.Set(v) })
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.TextInput(invite).Placeholder(T("Invite Link")).Label(T("Invite Link")).Key("together-invite").Style(style.FontSize(13), style.Width(230)).OnChange(func() {
+							tg.invite = invite.Peek()
+						})
+						ui.Button(T("Join")).Key("together-join").Disabled(func() bool { return tg.busy }).OnClick(func() {
+							tg.join(invite.Peek())
+						})
 					})
 				})
 			} else {
-				row(T("Room"), tg.room.ID, func() {})
+				row(T("Room"), room.ID, func() {})
 				row(T("Listeners"), tg.memberNames(), func() {})
 				row(T("Invite Link"), tg.inviteLink(), func() {
-					if ui.Button(c.Key("together-copy"), T("Copy")).Clicked() {
+					ui.Button(T("Copy")).Key("together-copy").OnClick(func() {
 						tg.copyInvite()
-					}
+					})
 				})
 				row(T("Leave Room"), T("Leave the room and stop listening together"), func() {
-					if ui.Button(c.Key("together-leave"), T("Leave")).Clicked() {
+					ui.Button(T("Leave")).Key("together-leave").OnClick(func() {
 						tg.leave()
-					}
+					})
 				})
 			}
 			if tg.notice != "" {
@@ -650,87 +899,111 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 	add("playback", T("Playback"), iconVolume, func(row settingsRow, block settingsBlock) {
 		row(T("Quality"), T("What's asked of plugins that have a choice, from the next song on"), func() {
 			labels := make([]string, len(qualityLevels))
-			at := 1
 			for i, q := range qualityLevels {
 				labels[i] = q.label
-				if q.level == s.Quality {
-					at = i
-				}
 			}
-			if i, ok := choice(c, "quality", T("Quality"), labels, at); ok {
+			choice("quality", T("Quality"), labels, func() int {
+				a.settingsRev.Get()
+				for i, q := range qualityLevels {
+					if q.level == s.Quality {
+						return i
+					}
+				}
+				return 1
+			}, func(i int) {
 				s.Quality = qualityLevels[i].level
 				a.changed()
-			}
+			})
 		})
 		if a.anyCan("comments") {
 			row(T("Top Comments in Quiet Parts"), T("In intros, breaks and outros, a song's top comments show in place of the lyrics"), func() {
-				if ui.Switch(c.Key("hot-comments"), &s.HotComments).Label(T("Top Comments in Quiet Parts")).Changed() {
-					a.changed()
-				}
+				settingsSwitch("hot-comments", T("Top Comments in Quiet Parts"),
+					func() bool { a.settingsRev.Get(); return s.HotComments },
+					nil,
+					func(v bool) { s.HotComments = v; a.changed() })
 			})
 		}
 		row(T("Source Gain"), T("Use the gain and peak a source measured, so that songs play as loud as each other"), func() {
-			if ui.Switch(c.Key("source-gain"), &s.SourceGain).Label(T("Source Gain")).Changed() {
-				a.pl.RefreshGain()
-				a.changed()
-			}
+			settingsSwitch("source-gain", T("Source Gain"),
+				func() bool { a.settingsRev.Get(); return s.SourceGain },
+				nil,
+				func(v bool) {
+					s.SourceGain = v
+					a.pl.RefreshGain()
+					a.changed()
+				})
 		})
 		row(T("Measure Loudness Here"), T("Measure each song as it plays, by EBU R128, and remember it for next time"), func() {
-			if ui.Switch(c.Key("analyze-loudness"), &s.AnalyzeLoudness).Label(T("Measure Loudness Here")).Changed() {
-				a.pl.RefreshGain()
-				a.changed()
-			}
+			settingsSwitch("analyze-loudness", T("Measure Loudness Here"),
+				func() bool { a.settingsRev.Get(); return s.AnalyzeLoudness },
+				nil,
+				func(v bool) {
+					s.AnalyzeLoudness = v
+					a.pl.RefreshGain()
+					a.changed()
+				})
 		})
 		row(T("Auto Gain"), T("Even out by how loud what plays is, for songs that neither above measured"), func() {
-			if ui.Switch(c.Key("auto-gain"), &s.AutoGain).Label(T("Auto Gain")).Changed() {
-				a.pl.RefreshGain()
-				a.changed()
-			}
+			settingsSwitch("auto-gain", T("Auto Gain"),
+				func() bool { a.settingsRev.Get(); return s.AutoGain },
+				nil,
+				func(v bool) {
+					s.AutoGain = v
+					a.pl.RefreshGain()
+					a.changed()
+				})
 		})
 	})
 
 	add("cache", T("Cache"), iconDatabase, func(row settingsRow, block settingsBlock) {
 		row(T("Song Cache"), Tf("Songs from elsewhere are kept here to play again at once, without the network. %s", a.cacheUsage()), func() {
 			labels := make([]string, len(cacheLimits))
-			at := 2
 			for i, l := range cacheLimits {
 				labels[i] = l.label
-				if l.mb == s.CacheMB {
-					at = i
-				}
 			}
-			if i, ok := choice(c, "cache", T("Song Cache"), labels, at); ok {
+			choice("cache", T("Song Cache"), labels, func() int {
+				a.settingsRev.Get()
+				for i, l := range cacheLimits {
+					if l.mb == s.CacheMB {
+						return i
+					}
+				}
+				return 2
+			}, func(i int) {
 				s.CacheMB = cacheLimits[i].mb
 				a.changed()
 				a.applyCacheLimit()
-			}
+			})
 		})
 		row(T("Clear the Cache"), T("Delete all the songs kept here"), func() {
-			if ui.Button(c.Key("clear-cache"), T("Clear")).Disabled(a.cacheUsed <= 0).Clicked() {
+			ui.Button(T("Clear")).Key("clear-cache").Disabled(func() bool { return a.cacheUsed.Get() <= 0 }).OnClick(func() {
 				a.clearCache()
-			}
+			})
 		})
 	})
 
 	if a.captionsShown() && a.anyCan("shows") {
-		add("podcasts", T("Podcasts"), iconPodcast, func(row settingsRow, block settingsBlock) { a.captionSettings(row, c) })
+		add("podcasts", T("Podcasts"), iconPodcast, func(row settingsRow, block settingsBlock) { a.captionSettings(row) })
 	}
 
 	add("experiments", T("Experiments"), iconFlask, func(row settingsRow, block settingsBlock) {
 		row(T("Smoke on the Progress Bar"), T("The progress bar turns into a light trailing smoke, moving with the music. Uses a little more power."), func() {
-			if ui.Switch(c.Key("smoke"), &s.Smoke).Label(T("Smoke on the Progress Bar")).Changed() {
-				a.changed()
-			}
+			settingsSwitch("smoke", T("Smoke on the Progress Bar"),
+				func() bool { a.settingsRev.Get(); return s.Smoke },
+				nil,
+				func(v bool) { s.Smoke = v; a.changed() })
 		})
 		row(T("Fog Backdrop"), T("Now Playing's backdrop turns into fog in the cover's colors, rising with the bass. Still being polished; uses a little more power."), func() {
-			if ui.Switch(c.Key("fog"), &s.Fog).Label(T("Fog Backdrop")).Changed() {
-				a.changed()
-			}
+			settingsSwitch("fog", T("Fog Backdrop"),
+				func() bool { a.settingsRev.Get(); return s.Fog },
+				nil,
+				func(v bool) { s.Fog = v; a.changed() })
 		})
 		row(T("Grow From the Cover"), T("Now Playing opens out of the cover in the player bar and shrinks back into it, rather than sliding up from the bottom"), func() {
-			if ui.Switch(c.Key("grow-from-cover"), &s.GrowFromCover).Label(T("Grow From the Cover")).Changed() {
-				a.changed()
-			}
+			settingsSwitch("grow-from-cover", T("Grow From the Cover"),
+				func() bool { a.settingsRev.Get(); return s.GrowFromCover },
+				nil,
+				func(v bool) { s.GrowFromCover = v; a.changed() })
 		})
 	})
 
@@ -741,21 +1014,21 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				desc = Tf("Check for a new version once a day. Last checked: %s", i18n.Ago(t, time.Now()))
 			}
 			row(T("Check for Updates Automatically"), desc, func() {
-				on := updateChecks()
-				if ui.Switch(c.Key("update-checks"), &on).Label(T("Check for Updates Automatically")).Changed() {
-					setUpdateChecks(on)
-				}
+				settingsSwitch("update-checks", T("Check for Updates Automatically"),
+					func() bool { a.updaterRev.Get(); return updateChecks() },
+					nil,
+					func(v bool) { setUpdateChecks(v); bump(a.updaterRev) })
 			})
 			row(T("Download and Install Automatically"), T("Download new versions in the background, to take effect the next time the app opens"), func() {
-				on := updateDownloads()
-				if ui.Switch(c.Key("update-downloads"), &on).Label(T("Download and Install Automatically")).Disabled(!updateChecks()).Changed() {
-					setUpdateDownloads(on)
-				}
+				settingsSwitch("update-downloads", T("Download and Install Automatically"),
+					func() bool { a.updaterRev.Get(); return updateDownloads() },
+					func() bool { a.updaterRev.Get(); return !updateChecks() },
+					func(v bool) { setUpdateDownloads(v); bump(a.updaterRev) })
 			})
 			row(Tf("Current Version %s", mygo.App.Version()), "", func() {
-				if ui.Button(c.Key("check-updates"), T("Check for Updates")).Clicked() {
+				ui.Button(T("Check for Updates")).Key("check-updates").OnClick(func() {
 					checkForUpdates()
-				}
+				})
 			})
 		})
 	}
@@ -803,12 +1076,11 @@ func setupNotice(lib *library, info music.Info) string {
 func (a *app) pluginEnabled(lib *library) bool { return slices.Contains(a.libs, lib) }
 
 // pluginSwitch turns a plugin on or off; the last one on stays.
-func (a *app) pluginSwitch(c *ui.Context, lib *library) {
-	on := a.pluginEnabled(lib)
-	last := on && len(a.libs) == 1
-	if ui.Switch(c.Key("enabled"), &on).Label(Tf("Enable %s", lib.name())).Disabled(last).Changed() {
-		a.setPluginEnabled(lib, on)
-	}
+func (a *app) pluginSwitch(lib *library) {
+	settingsSwitch("enabled", Tf("Enable %s", lib.name()),
+		func() bool { a.libsRev.Get(); return a.pluginEnabled(lib) },
+		func() bool { a.libsRev.Get(); return a.pluginEnabled(lib) && len(a.libs) == 1 },
+		func(v bool) { a.setPluginEnabled(lib, v) })
 }
 
 // guarded is a source with permissions: a plugin.
@@ -840,34 +1112,44 @@ func (a *app) grantPrograms(lib *library, g guarded, on bool) {
 			// Starting programs may be what it needed setting up for.
 			lib.needsSetup, lib.askedSetup, lib.setupReason = false, false, ""
 			a.libraryChanged(lib)
+			bump(a.libsRev)
 		})
 	}()
 }
 
 // sourceSetting draws the control a source asks for, falling back to a text
 // field saved on submission or blur for legacy or unsupported metadata.
-func (a *app) sourceSetting(c *ui.Context, lib *library, st music.Setting, p palette) {
-	if a.typedSourceSetting(c, lib, st, p) {
+func (a *app) sourceSetting(lib *library, st music.Setting, p palette) {
+	if a.typedSourceSetting(lib, st, p) {
 		return
 	}
 	key := lib.id + "\x00" + st.Key
+	if a.settingText == nil {
+		a.settingText = map[string]*ui.Signal[string]{}
+	}
 	text := a.settingText[key]
 	if text == nil {
-		v := lib.src.Setting(st.Key)
-		text = &v
+		text = ui.NewSignal(lib.src.Setting(st.Key))
 		a.settingText[key] = text
 	}
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, st.Label).FontSize(12.5).FontWeight(500)
-		in := ui.TextInput(c.Key("value"), text).AlignSelf(ui.Start).Width(320).MaxWidthPercent(100).Label(st.Label).FontSize(13)
-		if in.Submitted() || !in.Focused() && *text != a.pendingSetting(lib, st.Key) {
-			a.keepSetting(lib, st.Key, *text)
+	ui.Column().Key(st.Key).Style(style.Gap(4)).Children(func() {
+		ui.Text(st.Label).Style(style.FontSize(12.5), style.FontWeight(500))
+		save := func() {
+			if v := text.Peek(); v != a.pendingSetting(lib, st.Key) {
+				a.keepSetting(lib, st.Key, v)
+			}
 		}
+		in := ui.TextInput(text).OnSubmit(save)
+		in.Key("value").Style(style.AlignSelf(style.Start), style.Width(320), style.MaxWidth(style.Percent(100)), style.FontSize(13)).Label(st.Label).OnFocus(func(focused bool) {
+			if !focused {
+				save()
+			}
+		})
 		if st.Help != "" {
-			ui.Text(c, st.Help).FontSize(11.5).TextColor(p.muted).LineHeight(1.4)
+			ui.Text(st.Help).Style(style.FontSize(11.5), style.TextColor(p.muted), style.LineHeight(1.4))
 		}
 		if st.Link != "" {
-			ui.RichText(c).FontSize(11.5).Children(func() { ui.Link(c, st.Link, st.Link) })
+			ui.RichText(func() { ui.Link(st.Link, st.Link) }).Style(style.FontSize(11.5))
 		}
 	})
 }
@@ -926,12 +1208,13 @@ func (a *app) saveSetting(lib *library, key, value string, done func(error)) {
 				done(err)
 			}
 			if err != nil {
-				a.toast = Tf("Couldn't keep the setting: %s", err.Error())
+				a.toast.Set(Tf("Couldn't keep the setting: %s", err.Error()))
 				return
 			}
 			lib.needsSetup, lib.askedSetup, lib.setupReason = false, false, ""
 			a.libraryChanged(lib)
 			a.loadAccount(lib)
+			bump(a.libsRev)
 		})
 	}()
 }

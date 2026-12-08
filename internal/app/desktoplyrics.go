@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mygo-music/internal/lyrics"
@@ -195,6 +196,7 @@ func (d *desktopLyrics) setEnabled(on bool) {
 	d.a.settings.save()
 	d.apply()
 	d.a.refreshDesktopMenus()
+	bump(d.a.settingsRev)
 }
 
 // setLocked lets clicks through the desktop lyrics, or takes them again.
@@ -224,11 +226,8 @@ func (d *desktopLyrics) toggleLocked() {
 
 // openSettings shows the desktop lyrics settings.
 func (d *desktopLyrics) openSettings() {
-	d.a.settingsPage = "desktop-lyrics"
+	d.a.settingsPage.Set("desktop-lyrics")
 	d.a.openSettings()
-	if d.a.settingsWin != nil {
-		d.a.settingsWin.Invalidate()
-	}
 }
 
 // desktopLyricsLabel is the menu item that shows or hides the desktop
@@ -262,74 +261,78 @@ func (a *app) refreshDesktopMenus() {
 
 // view draws the desktop lyrics: the line sung, its translation, and the
 // line after it, over a backdrop if one is wanted, with a toolbar while
-// unlocked.
-func (d *desktopLyrics) view(c *ui.Context) {
+// unlocked. It runs once: what it shows follows the signals the player keeps.
+func (d *desktopLyrics) view() {
+	c := ui.Current()
 	a := d.a
-	s := &a.settings
-	tr := a.pl.Current()
-	col := desktopColor(s.DesktopLyricsColor)
-	align, textAlign := desktopAlign(s.DesktopLyricsAlign)
-
-	root := c.Root().Background(ui.Transparent)
+	root := c.Root().Style(style.Background(style.Transparent))
+	hovered := ui.NewSignal(false)
+	root.OnHover(func(in bool) { hovered.Set(in) })
+	root.OnWindowDoubleClick(func() {
+		a.showMain()
+		a.nowPlaying.Set(true)
+	})
 	root.Children(func() {
-		if s.DesktopLyricsBackdrop > 0 {
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Background(ui.RGBA(0, 0, 0, float32(clampFloat(s.DesktopLyricsBackdrop, 0, 0.85)))).
-				Radius(18)
-		}
-		content := ui.Column(c).Fill().Padding(18, 28).Gap(6).Justify(ui.Center).AlignItems(align)
-		content.DragWindow()
-		if content.WindowDoubleClicked() {
-			a.showMain()
-			a.nowPlaying = true
-			return
-		}
-		content.Children(func() {
-			lines, _ := a.pl.Lyrics()
-			pos := a.pl.Position()
-			snap := lyrics.At(lines, pos)
-			if tr == nil {
-				return
+		// The backdrop and the lyrics follow the settings and the song.
+		ui.Dynamic(func() {
+			a.settingsRev.Get()
+			s := &a.settings
+			if s.DesktopLyricsBackdrop > 0 {
+				ui.Box().Style(
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Background(style.RGBA(0, 0, 0, float32(clampFloat(s.DesktopLyricsBackdrop, 0, 0.85)))),
+					style.Radius(18),
+				)
 			}
-			if len(lines) == 0 {
-				d.trackLine(c, tr, col, align)
-				return
-			}
-			// Before the first line the first one shows, unlit.
-			d.line(c, snap, col, textAlign)
-			if s.DesktopLyricsTranslation && snap.Index >= 0 && snap.Current.Translation != "" {
-				d.small(c, snap.Current.Translation, desktopTranslationSize, 0.72, col, textAlign)
-			}
-			if s.DesktopLyricsNext && snap.Next.Text != "" {
-				d.small(c, snap.Next.Text, desktopNextSize, 0.32, col, textAlign)
-			}
-			// Follow the line sung, or the words of it, while it plays.
-			if a.pl.Playing() {
-				switch {
-				case s.DesktopLyricsKaraoke && len(snap.Current.Words) > 0:
-					c.After(40 * time.Millisecond)
-				case snap.Index+1 < len(lines):
-					if wait := lines[snap.Index+1].At - pos + 20*time.Millisecond; wait > 0 {
-						c.After(wait)
-					}
+			align, textAlign := desktopAlign(s.DesktopLyricsAlign)
+			content := ui.Column().Style(
+				style.Width(style.Fill), style.Height(style.Fill),
+				style.Padding(18, 28), style.Gap(6),
+				style.Justify(style.Center), style.Align(align),
+			)
+			content.DragWindow()
+			content.Children(func() {
+				tr := a.ps.track.Get()
+				if tr == nil {
+					return
 				}
+				col := desktopColor(s.DesktopLyricsColor)
+				lines, _ := a.pl.Lyrics()
+				if len(lines) == 0 {
+					d.trackLine(tr, col, textAlign)
+					return
+				}
+				_ = a.ps.lyricsRev.Get()
+				snap := lyrics.At(lines, a.ps.pos.Get())
+				// Before the first line the first one shows, unlit.
+				d.line(snap, col, textAlign)
+				if s.DesktopLyricsTranslation && snap.Index >= 0 && snap.Current.Translation != "" {
+					d.small(snap.Current.Translation, desktopTranslationSize, 0.72, col, textAlign)
+				}
+				if s.DesktopLyricsNext && snap.Next.Text != "" {
+					d.small(snap.Next.Text, desktopNextSize, 0.32, col, textAlign)
+				}
+			})
+		})
+		// The toolbar shows while the pointer is over the lyrics, unlocked.
+		ui.Dynamic(func() {
+			a.settingsRev.Get()
+			if hovered.Get() && !a.settings.DesktopLyricsLocked {
+				d.toolbar()
 			}
 		})
-		if !s.DesktopLyricsLocked && root.Hovered() {
-			d.toolbar(c)
-		}
 	})
 }
 
 // line draws the line sung: lit word by word when karaoke is on, and
 // otherwise whole. Before the first line, it shows it unlit.
-func (d *desktopLyrics) line(c *ui.Context, snap lyrics.Snapshot, col ui.Color, textAlign ui.Align) {
+func (d *desktopLyrics) line(snap lyrics.Snapshot, col style.Color, textAlign style.Alignment) {
 	s := &d.a.settings
 	size := desktopSize(s.DesktopLyricsSize)
 	font := d.font()
 	lang := lyrics.Lang([]lyrics.Line{snap.Current})
 	if s.DesktopLyricsKaraoke && len(snap.Current.Words) > 0 {
-		d.karaokeLine(c, snap, lang, font, size, col, textAlign)
+		d.karaokeLine(snap, lang, font, size, col, textAlign)
 		return
 	}
 	alpha := float32(1)
@@ -338,15 +341,17 @@ func (d *desktopLyrics) line(c *ui.Context, snap lyrics.Snapshot, col ui.Color, 
 		alpha, c1 = 0.45, col.Alpha(0.45)
 	}
 	if s.DesktopLyricsGradient {
-		d.gradientLine(c, snap.Current.Text, lang, size, 800, col, textAlign, alpha, false)
+		d.gradientLine(snap.Current.Text, lang, size, 800, col, textAlign, alpha, false)
 		return
 	}
-	e := ui.Text(c, snap.Current.Text).Lang(lang).Font(font).FontSize(size).FontWeight(800).
-		LineHeight(1.2).TextColor(c1).TextAlign(textAlign).Width(d.textWidth())
-	d.effects(e, col)
+	e := ui.Text(snap.Current.Text).Lang(lang).Style(
+		style.Font(font), style.FontSize(size), style.FontWeight(800),
+		style.LineHeight(1.2), style.TextColor(c1), style.TextAlign(textAlign), style.Width(style.Fill),
+	)
+	d.effects(e)
 }
 
-func (d *desktopLyrics) karaokeLine(c *ui.Context, snap lyrics.Snapshot, lang, font string, size float32, col ui.Color, textAlign ui.Align) {
+func (d *desktopLyrics) karaokeLine(snap lyrics.Snapshot, lang, font string, size float32, col style.Color, textAlign style.Alignment) {
 	s := &d.a.settings
 	if s.DesktopLyricsGradient {
 		total := 0
@@ -361,75 +366,84 @@ func (d *desktopLyrics) karaokeLine(c *ui.Context, snap lyrics.Snapshot, lang, f
 		for wi, w := range snap.Current.Words {
 			lit := float32(0.34 + 0.66*snap.Words[wi])
 			for _, r := range w.Text {
-				spans = append(spans, ui.Span{Text: string(r), Color: d.gradientColor(col, at, total).Alpha(lit)})
+				spans = append(spans, ui.Span{Text: string(r), Style: style.TextColor(d.gradientColor(col, at, total).Alpha(lit))})
 				at++
 			}
 		}
-		e := ui.RichText(c, spans...).Lang(lang).Font(font).FontSize(size).FontWeight(800).LineHeight(1.2).
-			TextAlign(textAlign).Width(d.textWidth())
-		d.effects(e, col)
+		e := ui.Spans(spans).Lang(lang).Style(
+			style.Font(font), style.FontSize(size), style.FontWeight(800),
+			style.LineHeight(1.2), style.TextAlign(textAlign), style.Width(style.Fill),
+		)
+		d.effects(e)
 		return
 	}
-	e := ui.RichText(c).Lang(lang).Font(font).FontSize(size).FontWeight(800).LineHeight(1.2).
-		TextAlign(textAlign).Width(d.textWidth())
-	d.effects(e, col)
-	e.Children(func() {
+	e := ui.RichText(func() {
 		for wi, w := range snap.Current.Words {
-			ui.Text(c.Key(wi), w.Text).TextColor(col.Alpha(float32(0.34 + 0.66*snap.Words[wi])))
+			ui.Text(w.Text).Style(style.TextColor(col.Alpha(float32(0.34 + 0.66*snap.Words[wi]))))
 		}
-	})
+	}).Lang(lang).Style(
+		style.Font(font), style.FontSize(size), style.FontWeight(800),
+		style.LineHeight(1.2), style.TextAlign(textAlign), style.Width(style.Fill),
+	)
+	d.effects(e)
 }
 
-func (d *desktopLyrics) gradientLine(c *ui.Context, text, lang string, size float32, weight int, col ui.Color, textAlign ui.Align, alpha float32, single bool) {
+func (d *desktopLyrics) gradientLine(text, lang string, size float32, weight int, col style.Color, textAlign style.Alignment, alpha float32, single bool) {
 	runes := []rune(text)
 	spans := make([]ui.Span, len(runes))
 	for i, r := range runes {
-		spans[i] = ui.Span{Text: string(r), Color: d.gradientColor(col, i, len(runes)).Alpha(alpha)}
+		spans[i] = ui.Span{Text: string(r), Style: style.TextColor(d.gradientColor(col, i, len(runes)).Alpha(alpha))}
 	}
-	e := ui.RichText(c, spans...).Lang(lang).Font(d.font()).FontSize(size).FontWeight(weight).LineHeight(1.2).
-		TextAlign(textAlign).Width(d.textWidth())
-	if single {
-		e = e.SingleLine()
-	}
-	d.effects(e, col)
+	e := ui.Spans(spans).Lang(lang).Style(
+		style.Font(d.font()), style.FontSize(size), style.FontWeight(style.Weight(weight)),
+		style.LineHeight(1.2), style.TextAlign(textAlign), style.Width(style.Fill),
+		style.SingleLine(single),
+	)
+	d.effects(e)
 }
 
 // trackLine shows the song and who sings it, when there are no lyrics.
-func (d *desktopLyrics) trackLine(c *ui.Context, tr *music.Track, col ui.Color, align ui.Align) {
-	if d.a.settings.DesktopLyricsGradient {
-		d.gradientLine(c, tr.Name, lyrics.Lang([]lyrics.Line{{Text: tr.Name}}), desktopSize(d.a.settings.DesktopLyricsSize), 700, col, align, 1, true)
+func (d *desktopLyrics) trackLine(tr *music.Track, col style.Color, textAlign style.Alignment) {
+	s := &d.a.settings
+	size := desktopSize(s.DesktopLyricsSize)
+	if s.DesktopLyricsGradient {
+		d.gradientLine(tr.Name, lyrics.Lang([]lyrics.Line{{Text: tr.Name}}), size, 700, col, textAlign, 1, true)
 	} else {
-		e := ui.Text(c, tr.Name).Font(d.font()).FontSize(desktopSize(d.a.settings.DesktopLyricsSize)).FontWeight(700).
-			TextColor(col).Width(d.textWidth()).SingleLine()
-		d.effects(e, col)
+		e := ui.Text(tr.Name).Style(
+			style.Font(d.font()), style.FontSize(size), style.FontWeight(700),
+			style.TextColor(col), style.Width(style.Fill), style.SingleLine(true),
+		)
+		d.effects(e)
 	}
 	if who := tr.ArtistNames(); who != "" {
-		d.small(c, who, desktopTranslationSize, 0.55, col, ui.Center)
+		d.small(who, desktopTranslationSize, 0.55, col, style.Center)
 	}
 }
 
 // small is a line of the desktop lyrics under the one sung.
-func (d *desktopLyrics) small(c *ui.Context, text string, size float32, alpha float32, col ui.Color, textAlign ui.Align) {
+func (d *desktopLyrics) small(text string, size float32, alpha float32, col style.Color, textAlign style.Alignment) {
 	if d.a.settings.DesktopLyricsGradient {
-		d.gradientLine(c, text, lyrics.Lang([]lyrics.Line{{Text: text}}), size, 600, col, textAlign, alpha, true)
+		d.gradientLine(text, lyrics.Lang([]lyrics.Line{{Text: text}}), size, 600, col, textAlign, alpha, true)
 		return
 	}
-	e := ui.Text(c, text).Font(d.font()).FontSize(size).FontWeight(600).
-		TextColor(col.Alpha(alpha)).TextAlign(textAlign).Width(d.textWidth()).SingleLine()
-	d.effects(e, col)
+	e := ui.Text(text).Style(
+		style.Font(d.font()), style.FontSize(size), style.FontWeight(600),
+		style.TextColor(col.Alpha(alpha)), style.TextAlign(textAlign),
+		style.Width(style.Fill), style.SingleLine(true),
+	)
+	d.effects(e)
 }
 
 // effects outlines and shades the type, as the settings say, so it stays
 // readable over a bright or a dark wallpaper.
-func (d *desktopLyrics) effects(e ui.Element, col ui.Color) ui.Element {
+func (d *desktopLyrics) effects(e ui.Element) {
 	s := &d.a.settings
 	if s.DesktopLyricsStroke {
-		e = e.TextStroke(2, ui.RGBA(0, 0, 0, 0.55))
+		e.Style(ui.TextStroke(2, style.RGBA(0, 0, 0, 0.55)))
 	}
 	if s.DesktopLyricsShadow {
-		e = e.TextShadow(0, 2, 8, ui.RGBA(0, 0, 0, 0.45))
+		e.Style(ui.TextShadow(0, 2, 8, style.RGBA(0, 0, 0, 0.45)))
 	}
-	return e
 }
 
 // font is the family of the desktop lyrics: their own, or the app's.
@@ -448,21 +462,20 @@ func (d *desktopLyrics) textWidth() float32 {
 
 // toolbar draws the lock, settings and close buttons of the unlocked
 // window, over the lyrics.
-func (d *desktopLyrics) toolbar(c *ui.Context) {
-	ui.Row(c).Absolute().Top(8).Right(8).Padding(4).Gap(2).Radius(999).
-		Background(ui.RGBA(0, 0, 0, 0.35)).Children(func() {
-		b := iconButton(c, iconLock, 14, ui.RGBA(255, 255, 255, 0.9), T("Lock Desktop Lyrics"))
-		if b.Clicked() {
+func (d *desktopLyrics) toolbar() {
+	ui.Row().Style(style.Position(style.Absolute), style.Top(8), style.Right(8), style.Padding(4), style.Gap(2), style.Radius(999), style.Background(style.RGBA(0, 0, 0, 0.35))).Children(func() {
+		b := iconButton(iconLock, 14, style.RGBA(255, 255, 255, 0.9), T("Lock Desktop Lyrics"))
+		b.OnClick(func() {
 			d.setLocked(true)
-		}
-		b = iconButton(c, iconSettings, 14, ui.RGBA(255, 255, 255, 0.9), T("Desktop Lyrics Settings…"))
-		if b.Clicked() {
+		})
+		b = iconButton(iconSettings, 14, style.RGBA(255, 255, 255, 0.9), T("Desktop Lyrics Settings…"))
+		b.OnClick(func() {
 			d.openSettings()
-		}
-		b = iconButton(c, iconX, 14, ui.RGBA(255, 255, 255, 0.9), T("Hide Desktop Lyrics"))
-		if b.Clicked() {
+		})
+		b = iconButton(iconX, 14, style.RGBA(255, 255, 255, 0.9), T("Hide Desktop Lyrics"))
+		b.OnClick(func() {
 			d.setEnabled(false)
-		}
+		})
 	})
 }
 
@@ -505,47 +518,47 @@ func desktopSize(v float64) float32 {
 }
 
 // desktopAlign maps the setting to the layout's and the type's alignment.
-func desktopAlign(v string) (ui.Align, ui.Align) {
+func desktopAlign(v string) (style.Alignment, style.Alignment) {
 	switch v {
 	case "left":
-		return ui.Start, ui.Start
+		return style.Start, style.Start
 	case "right":
-		return ui.End, ui.End
+		return style.End, style.End
 	default:
-		return ui.Center, ui.Center
+		return style.Center, style.Center
 	}
 }
 
 // desktopColor is the color of the lyrics, white if the setting isn't one.
-func desktopColor(v string) ui.Color {
+func desktopColor(v string) style.Color {
 	if hexColor(v) {
-		return ui.Hex(v)
+		return style.Hex(v)
 	}
-	return ui.Hex("#ffffff")
+	return style.Hex("#ffffff")
 }
 
-func desktopColor2(v string) ui.Color {
+func desktopColor2(v string) style.Color {
 	if hexColor(v) {
-		return ui.Hex(v)
+		return style.Hex(v)
 	}
-	return ui.Hex("#7ee0ff")
+	return style.Hex("#7ee0ff")
 }
 
-func colorHex(c ui.Color) string {
+func colorHex(c style.Color) string {
 	if c.A == 255 {
 		return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 	}
 	return fmt.Sprintf("#%02x%02x%02x%02x", c.R, c.G, c.B, c.A)
 }
 
-func (d *desktopLyrics) gradientColor(col ui.Color, at, n int) ui.Color {
+func (d *desktopLyrics) gradientColor(col style.Color, at, n int) style.Color {
 	if !d.a.settings.DesktopLyricsGradient {
 		return col
 	}
 	return desktopGradientColor(col, desktopColor2(d.a.settings.DesktopLyricsColor2), at, n)
 }
 
-func desktopGradientColor(from, to ui.Color, at, n int) ui.Color {
+func desktopGradientColor(from, to style.Color, at, n int) style.Color {
 	if n <= 1 {
 		return from
 	}
