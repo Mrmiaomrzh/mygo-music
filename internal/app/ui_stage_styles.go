@@ -22,6 +22,9 @@ var stageStyles = []struct{ id, label string }{
 	{"", N("Flow")},
 	{"partita", N("Steps")},
 	{"tilt", N("Tilt")},
+	{"spotlight", N("Spotlight")},
+	{"dialogue", N("Dialogue")},
+	{"chorus", N("Chorus")},
 }
 
 // stageStyleButton names the stage's style, and opens the menu of the

@@ -15,11 +15,15 @@ import (
 // A Line is a line of timed lyrics, with its translation if any, and
 // when each of its words is sung.
 type Line struct {
-	At          time.Duration
-	End         time.Duration
-	Text        string
-	Translation string
-	Words       []Word
+	At           time.Duration
+	End          time.Duration
+	Text         string
+	Translation  string
+	Romanization string
+	Agent        string
+	Background   bool
+	Backing      []Line
+	Words        []Word
 }
 
 // A Word is a word of a line, or a character of Chinese or Japanese,
@@ -73,7 +77,10 @@ func FromSource(l *music.Lyrics) []Line {
 	ms := func(n int64) time.Duration { return time.Duration(n) * time.Millisecond }
 	out := make([]Line, 0, len(l.Lines))
 	for _, sl := range l.Lines {
-		line := Line{At: ms(sl.Start), End: ms(sl.End), Text: strings.TrimSpace(sl.Text), Translation: sl.Translation}
+		line := Line{At: ms(sl.Start), End: ms(sl.End), Text: strings.TrimSpace(sl.Text), Translation: sl.Translation, Romanization: sl.Romanization, Agent: sl.Agent, Background: sl.Background}
+		if len(sl.Backing) > 0 {
+			line.Backing = FromSource(&music.Lyrics{Lines: sl.Backing})
+		}
 		for _, w := range sl.Words {
 			line.Words = append(line.Words, Word{Text: w.Text, Start: ms(w.Start), End: ms(w.End)})
 		}

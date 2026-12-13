@@ -265,11 +265,15 @@ type Lyrics struct {
 
 // LyricLine is a line of timed lyrics, in milliseconds from the track's start.
 type LyricLine struct {
-	Start       int64       `json:"start"`
-	End         int64       `json:"end,omitempty"`
-	Text        string      `json:"text,omitempty"` // its words joined, if left out
-	Translation string      `json:"translation,omitempty"`
-	Words       []LyricWord `json:"words,omitempty"`
+	Start        int64       `json:"start"`
+	End          int64       `json:"end,omitempty"`
+	Text         string      `json:"text,omitempty"` // its words joined, if left out
+	Translation  string      `json:"translation,omitempty"`
+	Romanization string      `json:"romanization,omitempty"`
+	Agent        string      `json:"agent,omitempty"`
+	Background   bool        `json:"background,omitempty"`
+	Backing      []LyricLine `json:"backing,omitempty"`
+	Words        []LyricWord `json:"words,omitempty"`
 }
 
 // LyricWord is a word of a line, as it's sung.

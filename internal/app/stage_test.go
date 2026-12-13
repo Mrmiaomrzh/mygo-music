@@ -20,7 +20,7 @@ func TestStageStyleMenu(t *testing.T) {
 	a.pl.Seek(2 * time.Second)
 	tt.MoveTo(ui.Point{X: 600, Y: 400}) // the pointer in the window shows the bar the menu is in
 	tt.Advance(time.Second)             // Now Playing slides into place
-	for _, c := range []struct{ item, want string }{{"Steps", "partita"}, {"Tilt", "tilt"}, {"Flow", ""}} {
+	for _, c := range []struct{ item, want string }{{"Steps", "partita"}, {"Tilt", "tilt"}, {"Spotlight", "spotlight"}, {"Dialogue", "dialogue"}, {"Chorus", "chorus"}, {"Flow", ""}} {
 		if err := tt.Click("Stage Style"); err != nil {
 			t.Fatal(err)
 		}
@@ -31,6 +31,17 @@ func TestStageStyleMenu(t *testing.T) {
 		if a.settings.StageStyle != c.want {
 			t.Errorf("chose %s: style %q, want %q", c.item, a.settings.StageStyle, c.want)
 		}
+	}
+}
+
+// Chorus shows another singer only while that line is still active.
+func TestChorusOverlappingLines(t *testing.T) {
+	lines := []lyrics.Line{{At: time.Second, End: 4 * time.Second, Text: "first"}, {At: 2 * time.Second, End: 5 * time.Second, Text: "second"}}
+	if got := chorusText(lines, 1, 3*time.Second); got != "first" {
+		t.Fatalf("overlap: %q", got)
+	}
+	if got := chorusText(lines, 1, 4*time.Second); got != "" {
+		t.Fatalf("ended line: %q", got)
 	}
 }
 

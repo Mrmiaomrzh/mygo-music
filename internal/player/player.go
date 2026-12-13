@@ -50,6 +50,8 @@ type Player struct {
 	Failed func(source string, err error)
 	// Quality returns the quality to ask sources for, as the settings say.
 	Quality func() string
+	// UseAMLL controls fetching AMLL lyrics for supported sources.
+	UseAMLL func() bool
 	// EvenOut says which ways of evening out loudness the settings turned on.
 	EvenOut func() LoudnessSettings
 	// Measurements remembers how loud tracks measured here were, if set.
@@ -1030,9 +1032,13 @@ func (p *Player) loadCover(gen int, t *music.Track) {
 
 // loadLyrics asks the source of t for its lyrics, if it has any.
 func (p *Player) loadLyrics(gen int, src music.Source, t music.Track) {
+	useAMLL := p.UseAMLL != nil && p.UseAMLL()
 	go func() {
 		var lines []lyrics.Line
-		if src != nil && src.Can("lyrics") {
+		if useAMLL {
+			lines = amllLyrics(t)
+		}
+		if len(lines) == 0 && src != nil && src.Can("lyrics") {
 			if l, err := src.Lyrics(t.ID); err == nil && l != nil {
 				lines = lyrics.FromSource(l)
 			}

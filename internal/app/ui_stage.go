@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -175,6 +176,13 @@ func (a *app) stage(tr *music.Track, accent func() style.Color) {
 				}
 				cur := lyrics.Index(lines, pos)
 				wait := stageNextWait(lines, cur, pos, st.lead)
+				if a.settings.StageStyle == "chorus" && wait > 0 {
+					for i := 0; i < cur; i++ {
+						if lines[i].End > pos {
+							wait = min(wait, lines[i].End-pos)
+						}
+					}
+				}
 				if wait == 0 {
 					var lastTick time.Time
 					loop := ui.OnFrame(func(f ui.Frame) bool {
@@ -301,6 +309,30 @@ func (a *app) stage(tr *music.Track, accent func() style.Color) {
 				// The translation, and the line coming next, along the foot.
 				ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(24), style.Align(style.Center), style.Gap(8)).PassThrough(true).Children(func() {
 					ui.Show(func() bool {
+						a.settingsRev.Get()
+						return a.settings.StageStyle == "chorus" && chorusText(lines, curMemo.Get(), posSig.Get()) != ""
+					}, func() {
+						ui.Text(func() string { return chorusText(lines, curMemo.Get(), posSig.Get()) }).Style(style.FontSize(20), style.FontWeight(600), style.TextColor(white.Alpha(0.8)), style.TextAlign(style.Center))
+					})
+					ui.Show(func() bool { cur := curMemo.Get(); return cur >= 0 && len(lines[cur].Backing) > 0 }, func() {
+						ui.Text(func() string {
+							cur := curMemo.Get()
+							if cur >= 0 && len(lines[cur].Backing) > 0 {
+								return lines[cur].Backing[0].Text
+							}
+							return ""
+						}).Style(style.FontSize(18), style.TextColor(white.Alpha(0.65)), style.TextAlign(style.Center))
+					})
+					ui.Show(func() bool { cur := curMemo.Get(); return cur >= 0 && lines[cur].Romanization != "" }, func() {
+						ui.Text(func() string {
+							cur := curMemo.Get()
+							if cur >= 0 {
+								return lines[cur].Romanization
+							}
+							return ""
+						}).Style(style.FontSize(16), style.TextColor(white.Alpha(0.65)), style.TextAlign(style.Center))
+					})
+					ui.Show(func() bool {
 						cur := curMemo.Get()
 						return cur >= 0 && lines[cur].Translation != ""
 					}, func() {
@@ -378,6 +410,16 @@ func (a *app) stageLine(idx int, l *lyrics.Line, posFn func() time.Duration, f, 
 	// Where the line sits: to one side or the middle, a little up or down.
 	justify := []style.Alignment{style.Start, style.Center, style.End}[int(seed)%3]
 	lift := []float32{-0.14, 0, 0.12}[int(seed*2)%3] * h
+	switch a.settings.StageStyle {
+	case "spotlight", "chorus":
+		justify, lift = style.Center, 0
+	case "dialogue":
+		justify = style.Start
+		if idx%2 != 0 {
+			justify = style.End
+		}
+		lift = 0
+	}
 
 	ui.Row().Key(idx).Style(
 		style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -389,6 +431,17 @@ func (a *app) stageLine(idx int, l *lyrics.Line, posFn func() time.Duration, f, 
 			a.stageWord(i, word, shapes[i], posFn, f, accent)
 		}
 	})
+}
+
+// chorusText collects other lines still sung alongside the current one.
+func chorusText(lines []lyrics.Line, current int, pos time.Duration) string {
+	var voices []string
+	for i := 0; i < current && i < len(lines); i++ {
+		if lines[i].At <= pos && pos < lines[i].End {
+			voices = append(voices, lines[i].Text)
+		}
+	}
+	return strings.Join(voices, "  ·  ")
 }
 
 type wordVisual struct {

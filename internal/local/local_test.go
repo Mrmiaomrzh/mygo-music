@@ -892,6 +892,23 @@ func TestLyrics(t *testing.T) {
 	}
 }
 
+// A local TTML takes precedence, and a broken one falls back to LDDC LRC.
+func TestTimedLyricsSidecars(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "one.mp3"), mp3With(t, [2]string{"TIT2", "One"}))
+	write(t, filepath.Join(dir, "one.ttml"), []byte(`<tt><body><p begin="1" end="2"><span begin="1" end="2">TTML</span></p></body></tt>`))
+	write(t, filepath.Join(dir, "two.mp3"), mp3With(t, [2]string{"TIT2", "Two"}))
+	write(t, filepath.Join(dir, "two.ttml"), []byte(`<broken>`))
+	write(t, filepath.Join(dir, "two.lrc"), []byte(`[00:01.00]<00:01.00>LRC<00:02.00>`))
+	s := scanned(t, dir)
+	for _, tc := range []struct{ name, text string }{{"One", "TTML"}, {"Two", "LRC"}} {
+		l, err := s.Lyrics(songNamed(t, s, tc.name).ID)
+		if err != nil || l == nil || len(l.Lines) != 1 || l.Lines[0].Text != tc.text || len(l.Lines[0].Words) != 1 {
+			t.Fatalf("%s: %+v %v", tc.name, l, err)
+		}
+	}
+}
+
 // Pictures in files are kept once, and those beside files are found, whichever
 // way they're spelled; albums, artists and playlists take their tracks' pictures.
 func TestCovers(t *testing.T) {

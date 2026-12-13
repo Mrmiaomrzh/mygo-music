@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 
 	"mygo-music/internal/i18n"
+	"mygo-music/internal/lyrics"
 	"mygo-music/internal/music"
 )
 
@@ -540,9 +541,18 @@ func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 		return nil, music.ErrUnavailable
 	}
 	base := strings.TrimSuffix(it.Path, filepath.Ext(it.Path))
-	for _, ext := range []string{".lrc", ".LRC"} {
+	for _, ext := range []string{".ttml", ".TTML", ".lrc", ".LRC"} {
 		if b, err := os.ReadFile(base + ext); err == nil {
-			return &music.Lyrics{LRC: strings.TrimPrefix(string(b), "\xef\xbb\xbf")}, nil
+			text := strings.TrimPrefix(string(b), "\xef\xbb\xbf")
+			if strings.EqualFold(ext, ".ttml") {
+				if l, err := lyrics.ParseTTML(text); err == nil {
+					return l, nil
+				}
+				continue
+			}
+			if l := lyrics.ParseTimedLRC(text); len(l.Lines) > 0 || l.LRC != "" {
+				return l, nil
+			}
 		}
 	}
 	f, err := os.Open(it.Path)
@@ -555,7 +565,7 @@ func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 		size = info.Size()
 	}
 	if t := readTags(f, fileType(f, it.Path), size); lrcTime.MatchString(t.lyrics) {
-		return &music.Lyrics{LRC: t.lyrics}, nil
+		return lyrics.ParseTimedLRC(t.lyrics), nil
 	}
 	return &music.Lyrics{}, nil
 }

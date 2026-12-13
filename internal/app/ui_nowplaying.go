@@ -1250,6 +1250,12 @@ func (a *app) timedLines(scroll ui.Element, linesFn func() []lyrics.Line, curFn 
 						} else {
 							ui.Text(l.Text).Lang(lang).Style(style.FontSize(st.size), style.FontWeight(style.Weight(st.weight)), style.LineHeight(st.lineHeight), style.LetterSpacing(-0.4), style.TextColor(white))
 						}
+						for _, backing := range l.Backing {
+							ui.Text(backing.Text).Lang(lang).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(white.Alpha(0.7)))
+						}
+						if l.Romanization != "" {
+							ui.Text(l.Romanization).Style(style.FontSize(16), style.TextColor(white.Alpha(0.65)))
+						}
 						if l.Translation != "" {
 							ui.Text(l.Translation).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(white.Alpha(0.7)))
 						}

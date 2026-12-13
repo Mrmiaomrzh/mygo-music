@@ -4,7 +4,7 @@ A native desktop music player written in Go with [MyGo](https://github.com/egois
 
 ## Features
 
-- Local files (MP3, FLAC, Ogg Vorbis, WAV, and ALAC, FLAC or AAC in .m4a and .aac) with tags, covers and `.lrc` lyrics
+- Local files (MP3, FLAC, Ogg Vorbis, WAV, and ALAC, FLAC or AAC in .m4a and .aac) with tags, covers and `.lrc` or `.ttml` lyrics
 - Playlists, liked songs, search, albums and artists
 - Now Playing with lyric stage styles, cover wall, queue, shuffle and repeat
 - Text size, and the font of the app's text, including fonts you import
@@ -16,6 +16,8 @@ A native desktop music player written in Go with [MyGo](https://github.com/egois
 - Podcast captions, written down on the device as episodes play
 - English and Simplified Chinese
 - Plugins can add accounts, catalogs, podcasts, stations, comments and pages of their own
+
+Local tracks can use a same-named TTML or LRC file; LRC includes the enhanced and word-timed forms exported by [LDDC](https://github.com/chenmozhijin/LDDC). For tracks from the NetEase Plus plugin, the player can prefer word-timed lyrics from the community-maintained [AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db), falling back to the music source when unavailable. The AMLL switch and stage styles are in Lyrics settings. Database submissions have their own attribution and data-sharing terms; see that repository for details.
 
 ## Build
 

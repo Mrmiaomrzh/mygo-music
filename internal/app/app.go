@@ -576,6 +576,7 @@ func Run() error {
 		a.pl.Source = a.sourceByID
 		a.pl.Failed = a.sourceFailed
 		a.pl.Quality = func() string { return a.settings.Quality }
+		a.pl.UseAMLL = func() bool { return !a.settings.DisableAMLL }
 		a.pl.EvenOut = func() player.LoudnessSettings {
 			return player.LoudnessSettings{
 				Source:  a.settings.SourceGain,

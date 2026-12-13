@@ -703,6 +703,44 @@ func (a *app) settingsSections(p palette) []settingsSection {
 		})
 	}
 
+	add("lyrics", T("Lyrics"), iconLyrics, func(row settingsRow, block settingsBlock) {
+		row(T("AMLL Lyrics"), T("Prefer AMLL TTML lyrics for supported songs; changes apply to the next song"), func() {
+			settingsSwitch("amll-lyrics", T("AMLL Lyrics"),
+				func() bool { a.settingsRev.Get(); return !s.DisableAMLL }, nil,
+				func(v bool) { s.DisableAMLL = !v; a.changed() })
+		})
+		row(T("Use Stage by Default"), T("Show the lyrics stage instead of the scrolling lyrics"), func() {
+			settingsSwitch("lyrics-stage", T("Use Stage by Default"),
+				func() bool { a.settingsRev.Get(); return s.LyricsStage }, nil,
+				func(v bool) {
+					s.LyricsStage = v
+					if pane := a.npPane.Peek(); pane == paneLyrics || pane == paneStage {
+						if v {
+							a.npPane.Set(paneStage)
+						} else {
+							a.npPane.Set(paneLyrics)
+						}
+					}
+					a.changed()
+				})
+		})
+		row(T("Stage Style"), T("Choose how the lyrics are arranged on the stage"), func() {
+			values := make([]string, len(stageStyles))
+			labels := make([]string, len(stageStyles))
+			for i, st := range stageStyles {
+				values[i], labels[i] = st.id, st.label
+			}
+			choiceOf("lyrics-stage-style", T("Stage Style"), values, labels,
+				func() string { a.settingsRev.Get(); return s.StageStyle },
+				func(v string) { s.StageStyle = v; a.changed() })
+		})
+		row(T("Sparks"), T("Show sparks as words are sung on the stage"), func() {
+			settingsSwitch("lyrics-stage-sparks", T("Sparks"),
+				func() bool { a.settingsRev.Get(); return s.StageSparks }, nil,
+				func(v bool) { s.StageSparks = v; a.changed() })
+		})
+	})
+
 	add("desktop-lyrics", T("Desktop Lyrics"), iconLyrics, func(row settingsRow, block settingsBlock) {
 		row(T("Show Desktop Lyrics"), T("Show the lyrics of the song playing over other apps, on top of the desktop"), func() {
 			settingsSwitch("desktop-lyrics", T("Show Desktop Lyrics"),
