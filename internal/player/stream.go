@@ -1,6 +1,7 @@
 package player
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -37,8 +38,9 @@ type download struct {
 	cancel context.CancelFunc
 	// part is the file's path until the cache keeps it, which keep does
 	// once the song has all come in: the path it is at then.
-	part string
-	keep func(part string, n int64) (string, bool)
+	part  string
+	keep  func(part string, n int64) (string, bool)
+	prune func(string)
 	// users counts what reads or writes the song: the stream decoding it,
 	// until it closes, and the goroutine fetching it. The last to go
 	// closes the file, and removes it unless the cache kept it.
@@ -51,9 +53,9 @@ type download struct {
 // startDownload fetches url, of size bytes if known and with headers, into
 // part, a file that keep keeps once it has all come in: or into memory,
 // without one.
-func startDownload(url string, size int64, headers map[string]string, part *os.File, keep func(string, int64) (string, bool)) *download {
+func startDownload(url string, size int64, headers map[string]string, part *os.File, keep func(string, int64) (string, bool), prune func(string)) *download {
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &download{size: size, cancel: cancel, users: 2}
+	d := &download{size: size, cancel: cancel, users: 2, prune: prune}
 	d.cond.L = &d.mu
 	switch {
 	case part != nil:
@@ -123,7 +125,10 @@ func (d *download) run(ctx context.Context, url string, headers map[string]strin
 		if err == io.EOF {
 			// Whole if as long as promised: the cache's.
 			if d.part != "" && (d.size <= 0 || d.n == d.size) {
-				d.hand()
+				path, kept := d.hand()
+				if kept && d.prune != nil {
+					d.prune(path)
+				}
 			}
 			finish(nil)
 			return
@@ -169,7 +174,7 @@ func (d *download) toMemory() {
 // hand gives the song, all in, to the cache, and reads it from where it
 // is kept. Windows moves no file that is open: it closes the file first,
 // and opens it again where it went, while no one reads it.
-func (d *download) hand() {
+func (d *download) hand() (string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.file.Close()
@@ -177,12 +182,13 @@ func (d *download) hand() {
 	f, err := os.Open(path)
 	if err != nil {
 		d.file, d.n, d.done, d.err = nil, 0, true, err
-		return
+		return "", false
 	}
 	d.file = f
 	if ok {
 		d.part = ""
 	}
+	return path, ok
 }
 
 // Close stops the download and wakes its readers: the stream lets the
@@ -412,7 +418,7 @@ type mp3Stream struct {
 
 func openMP3Stream(dl *download, durationMs int64) (*mp3Stream, error) {
 	s := &mp3Stream{dl: dl, drop: dl.Close}
-	dec, err := gomp3.NewDecoder(&downloadReader{d: dl})
+	dec, err := gomp3.NewDecoder(bufferMP3(&downloadReader{d: dl}))
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +514,7 @@ func (s *mp3Stream) SetPosition(frame int64) error {
 		off = s.start + int64(float64(size-s.start)*float64(from)/float64(s.frames))
 		off = findFrame(s.dl, off)
 	}
-	dec, err := gomp3.NewDecoder(&downloadReader{d: s.dl, pos: off})
+	dec, err := gomp3.NewDecoder(bufferMP3(&downloadReader{d: s.dl, pos: off}))
 	if err != nil {
 		return err
 	}
@@ -529,7 +535,7 @@ func (s *mp3Stream) seekFile(frame int64) error {
 		i := min(from/s.perFrame, int64(len(s.starts)-1))
 		off, at = s.starts[i], i*s.perFrame
 	}
-	dec, err := gomp3.NewDecoder(&downloadReader{d: s.dl, pos: off})
+	dec, err := gomp3.NewDecoder(bufferMP3(&downloadReader{d: s.dl, pos: off}))
 	if err != nil {
 		return err
 	}
@@ -537,6 +543,12 @@ func (s *mp3Stream) seekFile(frame int64) error {
 	s.skip = int(frame-at) * 4
 	return nil
 }
+
+// bufferMP3 batches small disk reads and keeps compressed audio ahead of the
+// decoder, so a short disk stall need not immediately starve playback.
+const mp3ReadAhead = 64 << 10
+
+func bufferMP3(r io.Reader) io.Reader { return bufio.NewReaderSize(r, mp3ReadAhead) }
 
 // indexFrames walks through the frames of the file, which also tells its
 // length to the frame.

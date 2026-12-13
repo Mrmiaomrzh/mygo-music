@@ -26,6 +26,13 @@ type togetherState struct {
 
 	gen int
 
+	// resumed says the room the settings kept was asked about.
+	resumed bool
+
+	// restoring says the queue and the command still have to be taken from
+	// the room, on the first sync after rejoining it.
+	restoring bool
+
 	lastSync, lastBeat, lastStatus time.Time
 	syncing                        bool
 	beating                        bool
@@ -208,6 +215,7 @@ func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) 
 	}
 	t.suppressUntil, t.pending = time.Time{}, nil
 	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
+	t.persist()
 	t.changed()
 	if host {
 		// A room with no play command leaves the other side waiting, so say
@@ -234,6 +242,7 @@ func (t *togetherState) leave() {
 	roomID := t.room.ID
 	src := t.source()
 	t.stop()
+	t.clearPersisted()
 	t.err, t.busy = "", false
 	t.changed()
 	if src != nil {
@@ -241,16 +250,116 @@ func (t *togetherState) leave() {
 	}
 }
 
+// close stops the session as the app quits. It leaves the room as it is: the
+// settings keep it, and the next start joins it again. Only leaving the room
+// in the settings ends it for everyone there.
 func (t *togetherState) close() {
 	if t == nil || t.room == nil {
 		return
 	}
-	roomID := t.room.ID
-	src := t.source()
+	t.persist()
 	t.stop()
-	if src != nil {
-		go src.TogetherLeave(roomID)
+}
+
+// persist keeps the room in the settings, for the next start to join again.
+func (t *togetherState) persist() {
+	if t == nil || t.room == nil || t.a == nil {
+		return
 	}
+	s := &t.a.settings
+	source := ""
+	if t.a.library != nil {
+		source = t.a.library.id
+	}
+	if s.TogetherRoom == t.room.ID && s.TogetherHost == t.host &&
+		s.TogetherSource == source && s.TogetherUser == t.myID {
+		return
+	}
+	s.TogetherRoom, s.TogetherHost = t.room.ID, t.host
+	s.TogetherSource, s.TogetherUser = source, t.myID
+	s.save()
+}
+
+// clearPersisted forgets the room the settings kept.
+func (t *togetherState) clearPersisted() {
+	if t == nil || t.a == nil {
+		return
+	}
+	s := &t.a.settings
+	if s.TogetherRoom == "" && s.TogetherSource == "" && s.TogetherUser == "" && !s.TogetherHost {
+		return
+	}
+	s.TogetherRoom, s.TogetherSource, s.TogetherUser, s.TogetherHost = "", "", "", false
+	s.save()
+}
+
+// resume joins the room the settings kept when the app starts again, if the
+// server still has the account in it. It runs once the account is known.
+func (t *togetherState) resume() {
+	if t == nil || t.room != nil || t.resumed || t.a == nil || t.a.library == nil {
+		return
+	}
+	s := t.a.settings
+	if s.TogetherRoom == "" || s.TogetherSource != t.a.library.id || s.TogetherUser == "" {
+		return
+	}
+	myID := t.accountID()
+	if myID == "" || myID != s.TogetherUser {
+		return
+	}
+	src := t.source()
+	if src == nil || !t.a.library.can("togetherStatus") {
+		return
+	}
+	t.resumed = true
+	gen := t.gen
+	go func() {
+		room, err := src.TogetherStatus()
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			if err != nil {
+				// The room may still be there: ask again if the account loads again.
+				t.resumed = false
+				return
+			}
+			if room == nil || room.ID != s.TogetherRoom {
+				t.clearPersisted()
+				return
+			}
+			t.rejoin(room, s.TogetherHost, myID)
+		})
+	}()
+}
+
+// rejoin takes back a room the settings kept, following the playlist and the
+// command the server has for it, without publishing the local queue over the
+// room's.
+func (t *togetherState) rejoin(room *music.TogetherRoom, keptHost bool, myID string) {
+	t.stop()
+	t.gen++
+	host := room.CreatorID == myID
+	if room.CreatorID == "" {
+		host = keptHost
+	}
+	t.room, t.host, t.myID = room, host, myID
+	t.playlist = nil
+	t.err, t.busy, t.notice = "", false, ""
+	t.missing = 0
+	t.lastSeq, t.version, t.clientSeq = 0, 0, 1
+	t.lastTrack, t.lastPlay, t.lastPos = "", t.a.pl.Playing(), t.a.pl.Position()
+	if tr := t.a.pl.Current(); tr != nil {
+		t.lastTrack = tr.ID
+	}
+	// As host, a queue it didn't change publishes nothing: the room's list is
+	// already the truth.
+	t.lastQueue = queueHash(t.a.pl.Queue())
+	t.suppressUntil, t.pending = time.Time{}, nil
+	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
+	t.restoring = true
+	t.changed()
+	t.tick(t.gen)
 }
 
 func (t *togetherState) tick(gen int) {
@@ -438,6 +547,10 @@ func (t *togetherState) applySync(sync *music.TogetherSync) {
 	if len(sync.Tracks) > 0 {
 		t.playlist = append([]music.Track(nil), sync.Tracks...)
 	}
+	if t.restoring && len(sync.Tracks) > 0 {
+		t.restore(sync, time.Now())
+		return
+	}
 	cmd := sync.Command
 	if cmd.ServerSeq != 0 && cmd.ServerSeq <= t.lastSeq {
 		return
@@ -449,6 +562,60 @@ func (t *togetherState) applySync(sync *music.TogetherSync) {
 		return
 	}
 	t.applyCommand(cmd)
+}
+
+// restore takes the room's list and the command it last played on the first
+// sync after rejoining: a room that is playing is followed from where it is,
+// and one that is paused loads the room's queue and stays at the progress it
+// was left on, paused.
+func (t *togetherState) restore(sync *music.TogetherSync, now time.Time) {
+	cmd := sync.Command
+	plan := planTogetherRestore(t.playlist, cmd, now, t.a.pl.Current(), t.a.pl.Position())
+	t.a.pl.PlayTrack(t.playlist, plan.index)
+	if plan.pos > 0 {
+		t.a.pl.Seek(plan.pos)
+	}
+	t.a.pl.SetPlaying(plan.playing)
+	t.lastTrack, t.lastPlay, t.lastPos = plan.target, plan.playing, plan.pos
+	t.lastQueue = queueHash(t.playlist)
+	if cmd.ServerSeq != 0 {
+		t.lastSeq = cmd.ServerSeq
+	}
+	t.suppressUntil = now.Add(3 * time.Second)
+	t.restoring = false
+	t.changed()
+}
+
+type togetherRestorePlan struct {
+	index   int
+	target  string
+	pos     time.Duration
+	playing bool
+}
+
+// planTogetherRestore picks what rejoining a room plays: the track its last
+// command names, or the one this app had when the room has no command, and
+// the progress that command left it on, or this app's own for that track when
+// the room is paused and never moved it.
+func planTogetherRestore(tracks []music.Track, cmd music.TogetherCommand, now time.Time, current *music.Track, localPos time.Duration) togetherRestorePlan {
+	target := cmd.TargetSongID
+	if target == "" || target == "-1" {
+		target = ""
+		if current != nil && trackIndex(tracks, current.ID) >= 0 {
+			target = current.ID
+		}
+	}
+	index := trackIndex(tracks, target)
+	if index < 0 {
+		index = 0
+		target = tracks[0].ID
+	}
+	playing := cmd.Type != "" && togetherPlaying(cmd)
+	pos := togetherProgress(cmd, now)
+	if pos == 0 && current != nil && current.ID == target {
+		pos = localPos
+	}
+	return togetherRestorePlan{index: index, target: target, pos: pos, playing: playing}
 }
 
 func (t *togetherState) applyCommand(cmd music.TogetherCommand) {
@@ -542,6 +709,7 @@ func (t *togetherState) refreshRoom(gen int) {
 				t.missing++
 				if t.missing >= 3 {
 					t.stop()
+					t.clearPersisted()
 					t.err = T("The room has ended")
 					t.changed()
 				}

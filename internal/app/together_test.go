@@ -120,3 +120,126 @@ func TestTogetherCreatesAndLeavesARoom(t *testing.T) {
 	}
 	a.together.stop()
 }
+
+func TestTogetherResumesTheRoomTheAppQuitIn(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	a.settings.TogetherRoom, a.settings.TogetherSource, a.settings.TogetherUser = "room_1", "fake", "7"
+	fake(a).account = func() (*music.Account, error) {
+		return &music.Account{ID: "7"}, nil
+	}
+	fake(a).togetherStatus = func() (*music.TogetherRoom, error) {
+		return &music.TogetherRoom{ID: "room_1", CreatorID: "8"}, nil
+	}
+	posted := posts(a)
+	a.loadAccount(a.library)
+	until(t, posted, func() bool { return a.together.active() })
+	if a.together.host {
+		t.Error("took a room it was invited to as its own")
+	}
+	if a.settings.TogetherRoom != "room_1" {
+		t.Error("forgot the room while still in it")
+	}
+	a.together.stop()
+}
+
+func TestTogetherForgetsARoomTheServerEnded(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	a.library.account = &music.Account{ID: "7"}
+	a.settings.TogetherRoom, a.settings.TogetherSource, a.settings.TogetherUser = "room_1", "fake", "7"
+	fake(a).togetherStatus = func() (*music.TogetherRoom, error) { return nil, nil }
+	posted := posts(a)
+	a.together.resume()
+	runPost(t, posted)
+	if a.together.active() {
+		t.Fatal("joined a room the server doesn't have")
+	}
+	if a.settings.TogetherRoom != "" {
+		t.Errorf("kept room %q the server doesn't have", a.settings.TogetherRoom)
+	}
+}
+
+func TestTogetherQuittingKeepsTheRoom(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	left := make(chan string, 1)
+	fake(a).togetherLeave = func(roomID string) error {
+		left <- roomID
+		return nil
+	}
+	fake(a).togetherSync = func(string) (*music.TogetherSync, error) { return &music.TogetherSync{}, nil }
+	a.together.begin(&music.TogetherRoom{ID: "room_1", CreatorID: "8"}, false, "7")
+	a.together.close()
+	if a.together.active() {
+		t.Fatal("still listening together after quitting")
+	}
+	if a.settings.TogetherRoom != "room_1" || a.settings.TogetherUser != "7" ||
+		a.settings.TogetherSource != "fake" || a.settings.TogetherHost {
+		t.Errorf("settings kept room %q, host %v, for %q on %q",
+			a.settings.TogetherRoom, a.settings.TogetherHost, a.settings.TogetherUser, a.settings.TogetherSource)
+	}
+	select {
+	case roomID := <-left:
+		t.Fatalf("quitting ended room %q for everyone there", roomID)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Rejoining a paused room loads its queue and stops at the progress it was
+// left on, even though that command was this listener's own.
+func TestTogetherRejoinRestoresAPausedRoom(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	fake(a).togetherSync = func(string) (*music.TogetherSync, error) {
+		return &music.TogetherSync{
+			Tracks: []music.Track{{ID: "1", Source: "fake"}, {ID: "2", Source: "fake"}},
+			Command: music.TogetherCommand{
+				Type: "GOTO", PlayStatus: "PAUSE", Progress: 61000,
+				TargetSongID: "2", ServerSeq: 9, UserID: "7",
+			},
+		}, nil
+	}
+	posted := posts(a)
+	a.together.rejoin(&music.TogetherRoom{ID: "room_1", CreatorID: "8"}, false, "7")
+	until(t, posted, func() bool { return len(a.pl.Queue()) == 2 })
+	if cur := a.pl.Current(); cur == nil || cur.ID != "2" {
+		t.Fatalf("the room's queue is at %+v", cur)
+	}
+	if pos := a.pl.Position(); pos != 61*time.Second {
+		t.Errorf("the room played on for %v", pos)
+	}
+	if a.pl.Playing() {
+		t.Error("a paused room started playing")
+	}
+	a.together.stop()
+}
+
+// Rejoining follows a room that is playing, and a room with no command keeps
+// this app's track and progress, paused.
+func TestTogetherRestorePlan(t *testing.T) {
+	now := time.UnixMilli(1_700_000_005_000)
+	tracks := []music.Track{{ID: "1", Source: "fake"}, {ID: "2", Source: "fake"}}
+	plan := planTogetherRestore(tracks, music.TogetherCommand{
+		Type: "GOTO", PlayStatus: "PLAY", Progress: 1000,
+		TargetSongID: "1", ServerSeq: now.UnixMilli() - 2000,
+	}, now, nil, 0)
+	if !plan.playing || plan.pos != 3*time.Second || plan.index != 0 {
+		t.Fatalf("a playing room came back as %+v", plan)
+	}
+	plan = planTogetherRestore(tracks, music.TogetherCommand{
+		Type: "GOTO", PlayStatus: "PAUSE", Progress: 4200, TargetSongID: "2",
+	}, now, nil, 0)
+	if plan.playing || plan.pos != 4200*time.Millisecond || plan.index != 1 {
+		t.Fatalf("a paused room came back as %+v", plan)
+	}
+	current := &music.Track{ID: "2", Source: "fake"}
+	plan = planTogetherRestore(tracks, music.TogetherCommand{}, now, current, 17*time.Second)
+	if plan.playing || plan.pos != 17*time.Second || plan.index != 1 || plan.target != "2" {
+		t.Fatalf("a room with no command came back as %+v", plan)
+	}
+	plan = planTogetherRestore(tracks, music.TogetherCommand{}, now, &music.Track{ID: "gone"}, time.Minute)
+	if plan.playing || plan.pos != 0 || plan.index != 0 || plan.target != "1" {
+		t.Fatalf("a room without our track came back as %+v", plan)
+	}
+}

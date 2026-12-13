@@ -172,7 +172,10 @@ func TestCache(t *testing.T) {
 		f := c.part(st)
 		f.Write(make([]byte, n))
 		f.Close()
-		c.keep("src", id, st.Quality, st, f.Name(), int64(n))
+		path, kept := c.keep("src", id, st.Quality, st, f.Name(), int64(n))
+		if kept {
+			c.prune(path)
+		}
 	}
 	store("1", &music.Stream{Quality: "lossless", Type: "flac", Gain: -3}, 100)
 	dl, st, ok := c.lookup("src", "1", "high")

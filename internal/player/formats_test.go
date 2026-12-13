@@ -40,6 +40,31 @@ func seekLands(t *testing.T, b []byte, ref []float32, tol float64, frames ...int
 	}
 }
 
+// seekLandsSNR checks that a seek to each frame plays what decoding straight
+// through has there, to within minDB. AAC's system decoders differ slightly in
+// the packet a seek starts from, as it has no overlap before it, though the
+// frame they land on is the same.
+func seekLandsSNR(t *testing.T, b []byte, ref []float32, minDB float64, frames ...int64) {
+	t.Helper()
+	s, err := openStream(downloaded(b), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]float32, 4096)
+	for _, frame := range frames {
+		if err := s.SetPosition(frame); err != nil {
+			t.Fatal(err)
+		}
+		n, err := s.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if db := snr(buf[:n], ref[frame*2:]); db < minDB {
+			t.Errorf("seek to %d: %.1f dB from decoding straight through", frame, db)
+		}
+	}
+}
+
 // snr is how far below ref the difference between got and ref is, in dB.
 func snr(got, ref []float32) float64 {
 	var sig, noise float64
@@ -86,7 +111,7 @@ func TestAACInMP4(t *testing.T) {
 		t.Errorf("%.1f dB from the source", db)
 	}
 	// Noise the encoder substituted is random each time it's decoded.
-	seekLands(t, b, got, 0.05, 0, 1, 4096, 50000, 123457)
+	seekLandsSNR(t, b, got, 20, 0, 1, 4096, 50000, 123457)
 }
 
 // An AAC .m4a cut into fragments, as a stream for DASH is, plays what the
@@ -103,7 +128,7 @@ func TestFragmentedAAC(t *testing.T) {
 	if db := snr(got[prime*2:], whole); db < 20 {
 		t.Errorf("%.1f dB from the whole file", db)
 	}
-	seekLands(t, b, got, 0.05, 0, 1, 4096, 50000, 123457)
+	seekLandsSNR(t, b, got, 20, 0, 1, 4096, 50000, 123457)
 }
 
 // AAC's packets each decode to 1024 frames, whatever its container says they

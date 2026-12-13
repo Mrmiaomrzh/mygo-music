@@ -110,11 +110,11 @@ func (c *Cache) find(source, id, quality string) (*os.File, *music.Stream, bool)
 func (c *Cache) download(source, id, quality string, st *music.Stream) *download {
 	part := c.part(st)
 	if part == nil {
-		return startDownload(st.URL, st.Size, st.Headers, nil, nil)
+		return startDownload(st.URL, st.Size, st.Headers, nil, nil, nil)
 	}
 	return startDownload(st.URL, st.Size, st.Headers, part, func(path string, n int64) (string, bool) {
 		return c.keep(source, id, quality, st, path, n)
-	})
+	}, c.prune)
 }
 
 // part makes a file for a song of the stream st to come into, or returns
@@ -173,7 +173,6 @@ func (c *Cache) keep(source, id, quality string, st *music.Stream, part string, 
 		return part, false
 	}
 	os.WriteFile(filepath.Join(c.dir, key+".json"), meta, 0o600)
-	c.prune(path)
 	return path, true
 }
 

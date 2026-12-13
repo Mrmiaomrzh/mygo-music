@@ -1,6 +1,8 @@
 package player
 
 import (
+	"bytes"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +13,69 @@ import (
 	"testing"
 	"time"
 
+	gomp3 "github.com/hajimehoshi/go-mp3"
+
 	"mygo-music/internal/music"
 )
+
+type countedReader struct {
+	r     io.Reader
+	reads int
+}
+
+func (r *countedReader) Read(p []byte) (int, error) {
+	r.reads++
+	return r.r.Read(p)
+}
+
+// Compressed playback can continue through a short disk stall using read-ahead.
+func TestMP3ReadAhead(t *testing.T) {
+	data := bytes.Repeat([]byte("sound"), mp3ReadAhead/5+1)
+	source := &countedReader{r: bytes.NewReader(data)}
+	r := bufferMP3(source)
+	chunk := make([]byte, 4096)
+	for n := 0; n < mp3ReadAhead/len(chunk); n++ {
+		if _, err := io.ReadFull(r, chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if source.reads != 1 {
+		t.Fatalf("read ahead made %d underlying reads, want 1", source.reads)
+	}
+}
+
+// MP3 playback batches small decoder reads without changing decoded audio.
+func TestMP3ReadBuffer(t *testing.T) {
+	data, err := os.ReadFile("testdata/seek.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(buffered bool) ([]byte, int) {
+		r := &countedReader{r: bytes.NewReader(data)}
+		var input io.Reader = r
+		if buffered {
+			input = bufferMP3(r)
+		}
+		dec, err := gomp3.NewDecoder(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := io.ReadAll(dec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output, r.reads
+	}
+	want, plainReads := decode(false)
+	got, bufferedReads := decode(true)
+	if !bytes.Equal(got, want) {
+		t.Fatal("buffering changed decoded samples")
+	}
+	if bufferedReads >= plainReads/10 {
+		t.Fatalf("buffered reads %d, unbuffered reads %d", bufferedReads, plainReads)
+	}
+	t.Logf("underlying reads: %d -> %d", plainReads, bufferedReads)
+}
 
 func TestFrameSize(t *testing.T) {
 	// MPEG-1 layer III, 320 kbps, 44.1 kHz, no padding.
@@ -225,6 +288,35 @@ func TestStreamIntoCache(t *testing.T) {
 	}
 }
 
+// Cache pruning must not hold up a reader after a download finishes.
+func TestPruneDoesNotBlockPlayback(t *testing.T) {
+	part, err := os.CreateTemp(t.TempDir(), "*.part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("sound")) }))
+	defer srv.Close()
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := startDownload(srv.URL, 5, nil, part,
+		func(path string, _ int64) (string, bool) { return path, true },
+		func(string) { close(started); <-unblock })
+	<-started
+	buf := make([]byte, 5)
+	read := make(chan int, 1)
+	go func() { n, _ := (&downloadReader{d: d}).Read(buf); read <- n }()
+	select {
+	case n := <-read:
+		if n != 5 || string(buf) != "sound" {
+			t.Errorf("read %d bytes %q", n, buf)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("playback blocked by cache pruning")
+	}
+	close(unblock)
+	d.waitFor(6)
+	d.Close()
+}
+
 // A stream whose type would lead out of the cache's folder is played but not
 // kept, nor is one asked for at a quality that would. They name the file, taken
 // as the source sent them, so a type of "/../../x" wrote the song and its JSON
@@ -427,7 +519,7 @@ func TestFileStreamLengthOfFrames(t *testing.T) {
 func TestStreamSizeIsNotTrusted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("short")) }))
 	defer srv.Close()
-	dl := startDownload(srv.URL, 1<<40, nil, nil, nil)
+	dl := startDownload(srv.URL, 1<<40, nil, nil, nil, nil)
 	defer dl.Close()
 	dl.mu.Lock()
 	n := cap(dl.data)

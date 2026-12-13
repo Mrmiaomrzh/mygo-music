@@ -116,6 +116,13 @@ type settings struct {
 	// AutoGain evens out by how loud what plays is, for a track that neither
 	// its source nor a measurement here gave a gain for.
 	AutoGain bool `json:"autoGain"`
+	// HighPriorityAudio has the system schedule the audio output thread at
+	// the priority it gives audio (MMCSS on Windows), so playback keeps time
+	// under load.
+	HighPriorityAudio bool `json:"highPriorityAudio"`
+	// HighPriorityApp has the system run the app at high priority, ahead of
+	// most other work, so playback and the interface keep up under load.
+	HighPriorityApp bool `json:"highPriorityApp"`
 	// HotComments shows a song's top comments in its quiet parts, in place of
 	// the lyrics (quietComment), for a source with comments: the listener
 	// turns it on.
@@ -133,6 +140,19 @@ type settings struct {
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 
+	// RequestIP is the address of this computer the app's requests to the web
+	// leave from, instead of through the system's proxy; "" leaves the choice
+	// to the system.
+	RequestIP string `json:"requestIP,omitempty"`
+
+	// TogetherRoom is the Listen Together room the app was in when it quit,
+	// with TogetherSource and TogetherUser saying where and as whom, so the
+	// next start can join it again if the server still has it.
+	TogetherRoom   string `json:"togetherRoom,omitempty"`
+	TogetherSource string `json:"togetherSource,omitempty"`
+	TogetherUser   string `json:"togetherUser,omitempty"`
+	TogetherHost   bool   `json:"togetherHost,omitempty"`
+
 	path string // where they were loaded from, and are saved to
 }
 
@@ -140,6 +160,7 @@ func defaultSettings() settings {
 	return settings{
 		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", UIScale: 1,
 		Volume: 0.8, SourceGain: true, AnalyzeLoudness: true, AutoGain: false, AppIcon: "dock-and-menubar", CacheMB: 2048,
+		HighPriorityAudio: true,
 		DesktopLyricsSize: 34, DesktopLyricsWidth: 900, DesktopLyricsHeight: 160,
 		DesktopLyricsColor: "#ffffff", DesktopLyricsColor2: "#7ee0ff",
 		DesktopLyricsStroke: true, DesktopLyricsShadow: true, DesktopLyricsTranslation: true,

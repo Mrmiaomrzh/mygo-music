@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
+	"mygo-music/internal/egress"
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/local"
 	"mygo-music/internal/lyrics"
@@ -526,6 +528,7 @@ func (a *app) closeSources() {
 
 // Run runs the app until it quits.
 func Run() error {
+	setPlaybackMemoryPriority()
 	// Keep Go's heap soft-capped so peak RSS (including GPU textures, audio
 	// buffers, and plugin runtimes) stays stable around ~200 MB unless the user
 	// configured GOMEMLIMIT themselves.
@@ -544,6 +547,12 @@ func Run() error {
 		a.settings = loadSettings()
 		a.settings.loadFont()
 		a.settings.applyAppearance()
+		egress.Install()
+		if err := egress.Set(a.settings.RequestIP); err != nil {
+			log.Printf("request source IP: %v", err)
+		}
+		audio.SetHighPriority(a.settings.HighPriorityAudio)
+		setApplicationPriority(a.settings.HighPriorityApp)
 		i18n.SetLanguage(i18n.Resolve(a.settings.Language, systemLanguages()))
 		a.npPane.Set(a.lyricsPaneChosen())
 		switch a.settings.PlayerStyle {
