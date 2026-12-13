@@ -65,6 +65,9 @@ func (a *app) loadAccount(lib *library) {
 			was := lib.account
 			lib.account = acc
 			bump(lib.accountRev)
+			if lib == a.library && a.together != nil {
+				a.together.resume()
+			}
 			switch {
 			case first && was == nil && acc != nil && lib.homeErr == "" && !lib.needsSignIn:
 				// What it listed as it started was already this listener's, and
@@ -82,6 +85,9 @@ func (a *app) loadAccount(lib *library) {
 // afterAccount loads anew what's personal to who listens to a source.
 func (a *app) afterAccount(lib *library) {
 	lib.accountAsked = true
+	if lib == a.library && a.together != nil {
+		a.together.resume()
+	}
 	lib.forget()
 	lib.needsSignIn, lib.askedSignIn = false, false
 	bump(lib.accountRev)

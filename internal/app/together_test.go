@@ -120,3 +120,68 @@ func TestTogetherCreatesAndLeavesARoom(t *testing.T) {
 	}
 	a.together.stop()
 }
+
+func TestTogetherResumesTheRoomTheAppQuitIn(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	a.settings.TogetherRoom, a.settings.TogetherSource, a.settings.TogetherUser = "room_1", "fake", "7"
+	fake(a).account = func() (*music.Account, error) {
+		return &music.Account{ID: "7"}, nil
+	}
+	fake(a).togetherStatus = func() (*music.TogetherRoom, error) {
+		return &music.TogetherRoom{ID: "room_1", CreatorID: "8"}, nil
+	}
+	posted := posts(a)
+	a.loadAccount(a.library)
+	until(t, posted, func() bool { return a.together.active() })
+	if a.together.host {
+		t.Error("took a room it was invited to as its own")
+	}
+	if a.settings.TogetherRoom != "room_1" {
+		t.Error("forgot the room while still in it")
+	}
+	a.together.stop()
+}
+
+func TestTogetherForgetsARoomTheServerEnded(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	a.library.account = &music.Account{ID: "7"}
+	a.settings.TogetherRoom, a.settings.TogetherSource, a.settings.TogetherUser = "room_1", "fake", "7"
+	fake(a).togetherStatus = func() (*music.TogetherRoom, error) { return nil, nil }
+	posted := posts(a)
+	a.together.resume()
+	runPost(t, posted)
+	if a.together.active() {
+		t.Fatal("joined a room the server doesn't have")
+	}
+	if a.settings.TogetherRoom != "" {
+		t.Errorf("kept room %q the server doesn't have", a.settings.TogetherRoom)
+	}
+}
+
+func TestTogetherQuittingKeepsTheRoom(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	left := make(chan string, 1)
+	fake(a).togetherLeave = func(roomID string) error {
+		left <- roomID
+		return nil
+	}
+	fake(a).togetherSync = func(string) (*music.TogetherSync, error) { return &music.TogetherSync{}, nil }
+	a.together.begin(&music.TogetherRoom{ID: "room_1", CreatorID: "8"}, false, "7")
+	a.together.close()
+	if a.together.active() {
+		t.Fatal("still listening together after quitting")
+	}
+	if a.settings.TogetherRoom != "room_1" || a.settings.TogetherUser != "7" ||
+		a.settings.TogetherSource != "fake" || a.settings.TogetherHost {
+		t.Errorf("settings kept room %q, host %v, for %q on %q",
+			a.settings.TogetherRoom, a.settings.TogetherHost, a.settings.TogetherUser, a.settings.TogetherSource)
+	}
+	select {
+	case roomID := <-left:
+		t.Fatalf("quitting ended room %q for everyone there", roomID)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

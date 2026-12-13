@@ -467,4 +467,12 @@ var zhCN = map[string]string{
 	"Status":             "状态",
 	"The room has ended": "房间已结束",
 	"The source playing doesn't do Listen Together": "当前播放源不支持一起听",
+	"Network":                     "网络",
+	"Request Source IP":           "请求源 IP",
+	"An address of this computer": "本机的一个 IP 地址",
+	"An address of this computer, such as 2408:8207:1c20::1": "本机的一个 IP 地址，例如 2408:8207:1c20::1",
+	"Requests from an address chosen go out directly, not through the system proxy. A VPN or tunnel on this computer may let only its IPv6 address through.": "从这个地址发出的请求会直接连接，不走系统代理。本机开着 VPN 或 TUN 时，可能只有它的 IPv6 地址能连出去。",
+	"The system chooses the address requests leave from, with the proxy and routes it has":                                                                   "由系统决定请求从哪个地址发出，遵循它使用的代理与路由",
+	"That isn't an IP address, so the system chooses instead":                                                                                                "这不是有效的 IP 地址，仍由系统选择",
+	"Requests leave from %s, without the system proxy":                                                                                                       "请求将从 %s 发出，且不使用系统代理",
 }

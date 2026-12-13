@@ -1,6 +1,8 @@
 package app
 
 import (
+	"log"
+	"net"
 	"os"
 	"runtime"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"mygo-music/internal/egress"
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/local"
 	"mygo-music/internal/music"
@@ -68,6 +71,9 @@ func (a *app) openPlugins() {
 func (a *app) changed() {
 	a.settings.save()
 	a.settings.applyAppearance()
+	if err := egress.Set(a.settings.RequestIP); err != nil {
+		log.Printf("request source IP: %v", err)
+	}
 	if a.notch != nil {
 		a.notch.setEnabled(a.settings.Notch)
 	}
@@ -952,6 +958,39 @@ func (a *app) settingsSections(p palette) []settingsSection {
 					a.pl.RefreshGain()
 					a.changed()
 				})
+		})
+	})
+
+	add("network", T("Network"), iconGlobe, func(row settingsRow, block settingsBlock) {
+		row(T("Request Source IP"), func() string {
+			addr := strings.TrimSpace(s.RequestIP)
+			if addr == "" {
+				return T("The system chooses the address requests leave from, with the proxy and routes it has")
+			}
+			if net.ParseIP(addr) == nil {
+				return T("That isn't an IP address, so the system chooses instead")
+			}
+			return Tf("Requests leave from %s, without the system proxy", addr)
+		}(), func() {
+			ip := ui.NewSignal(s.RequestIP)
+			ui.Watch(func() string { a.settingsRev.Get(); return s.RequestIP }, func(v, _ string) { ip.Set(v) })
+			save := func() {
+				if v := strings.TrimSpace(ip.Peek()); v != s.RequestIP {
+					s.RequestIP = v
+					a.changed()
+				}
+			}
+			in := ui.TextInput(ip).OnSubmit(save)
+			in.Placeholder(T("An address of this computer, such as 2408:8207:1c20::1")).Label(T("Request Source IP")).Key("request-ip").
+				Style(style.Width(160), style.FontSize(13)).OnFocus(func(f bool) {
+				if !f {
+					save()
+				}
+			})
+		})
+		n := T("Requests from an address chosen go out directly, not through the system proxy. A VPN or tunnel on this computer may let only its IPv6 address through.")
+		block(n, func() {
+			ui.Text(n).Style(style.FontSize(12), style.TextColor(p.muted), style.Padding(12, 16), style.LineHeight(1.4))
 		})
 	})
 

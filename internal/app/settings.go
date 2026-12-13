@@ -133,6 +133,13 @@ type settings struct {
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 
+	RequestIP string `json:"requestIP,omitempty"`
+
+	TogetherRoom   string `json:"togetherRoom,omitempty"`
+	TogetherSource string `json:"togetherSource,omitempty"`
+	TogetherUser   string `json:"togetherUser,omitempty"`
+	TogetherHost   bool   `json:"togetherHost,omitempty"`
+
 	path string // where they were loaded from, and are saved to
 }
 

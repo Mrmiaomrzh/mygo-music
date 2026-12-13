@@ -26,6 +26,8 @@ type togetherState struct {
 
 	gen int
 
+	resumed bool
+
 	lastSync, lastBeat, lastStatus time.Time
 	syncing                        bool
 	beating                        bool
@@ -208,6 +210,7 @@ func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) 
 	}
 	t.suppressUntil, t.pending = time.Time{}, nil
 	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
+	t.persist()
 	t.changed()
 	if host {
 		// A room with no play command leaves the other side waiting, so say
@@ -234,6 +237,7 @@ func (t *togetherState) leave() {
 	roomID := t.room.ID
 	src := t.source()
 	t.stop()
+	t.clearPersisted()
 	t.err, t.busy = "", false
 	t.changed()
 	if src != nil {
@@ -245,12 +249,98 @@ func (t *togetherState) close() {
 	if t == nil || t.room == nil {
 		return
 	}
-	roomID := t.room.ID
-	src := t.source()
+	t.persist()
 	t.stop()
-	if src != nil {
-		go src.TogetherLeave(roomID)
+}
+
+func (t *togetherState) persist() {
+	if t == nil || t.room == nil || t.a == nil {
+		return
 	}
+	s := &t.a.settings
+	source := ""
+	if t.a.library != nil {
+		source = t.a.library.id
+	}
+	if s.TogetherRoom == t.room.ID && s.TogetherHost == t.host &&
+		s.TogetherSource == source && s.TogetherUser == t.myID {
+		return
+	}
+	s.TogetherRoom, s.TogetherHost = t.room.ID, t.host
+	s.TogetherSource, s.TogetherUser = source, t.myID
+	s.save()
+}
+
+func (t *togetherState) clearPersisted() {
+	if t == nil || t.a == nil {
+		return
+	}
+	s := &t.a.settings
+	if s.TogetherRoom == "" && s.TogetherSource == "" && s.TogetherUser == "" && !s.TogetherHost {
+		return
+	}
+	s.TogetherRoom, s.TogetherSource, s.TogetherUser, s.TogetherHost = "", "", "", false
+	s.save()
+}
+
+func (t *togetherState) resume() {
+	if t == nil || t.room != nil || t.resumed || t.a == nil || t.a.library == nil {
+		return
+	}
+	s := t.a.settings
+	if s.TogetherRoom == "" || s.TogetherSource != t.a.library.id || s.TogetherUser == "" {
+		return
+	}
+	myID := t.accountID()
+	if myID == "" || myID != s.TogetherUser {
+		return
+	}
+	src := t.source()
+	if src == nil || !t.a.library.can("togetherStatus") {
+		return
+	}
+	t.resumed = true
+	gen := t.gen
+	go func() {
+		room, err := src.TogetherStatus()
+		t.a.post(func() {
+			if gen != t.gen {
+				return
+			}
+			if err != nil {
+				t.resumed = false
+				return
+			}
+			if room == nil || room.ID != s.TogetherRoom {
+				t.clearPersisted()
+				return
+			}
+			t.rejoin(room, s.TogetherHost, myID)
+		})
+	}()
+}
+
+func (t *togetherState) rejoin(room *music.TogetherRoom, keptHost bool, myID string) {
+	t.stop()
+	t.gen++
+	host := room.CreatorID == myID
+	if room.CreatorID == "" {
+		host = keptHost
+	}
+	t.room, t.host, t.myID = room, host, myID
+	t.playlist = nil
+	t.err, t.busy, t.notice = "", false, ""
+	t.missing = 0
+	t.lastSeq, t.version, t.clientSeq = 0, 0, 1
+	t.lastTrack, t.lastPlay, t.lastPos = "", t.a.pl.Playing(), t.a.pl.Position()
+	if tr := t.a.pl.Current(); tr != nil {
+		t.lastTrack = tr.ID
+	}
+	t.lastQueue = queueHash(t.a.pl.Queue())
+	t.suppressUntil, t.pending = time.Time{}, nil
+	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
+	t.changed()
+	t.tick(t.gen)
 }
 
 func (t *togetherState) tick(gen int) {
@@ -542,6 +632,7 @@ func (t *togetherState) refreshRoom(gen int) {
 				t.missing++
 				if t.missing >= 3 {
 					t.stop()
+					t.clearPersisted()
 					t.err = T("The room has ended")
 					t.changed()
 				}
