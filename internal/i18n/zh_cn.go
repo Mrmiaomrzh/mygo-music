@@ -492,4 +492,7 @@ var zhCN = map[string]string{
 	"The system chooses the address requests leave from, with the proxy and routes it has":                                                                   "由系统决定请求从哪个地址发出，遵循它使用的代理与路由",
 	"That isn't an IP address, so the system chooses instead":                                                                                                "这不是有效的 IP 地址，仍由系统选择",
 	"Requests leave from %s, without the system proxy":                                                                                                       "请求将从 %s 发出，且不使用系统代理",
+	"Auto-detect": "自动获取",
+	"No public IP address found on this computer": "未在本机找到公网 IP 地址",
+	"Request Source IP set to %s":                 "请求源 IP 已设为 %s",
 }

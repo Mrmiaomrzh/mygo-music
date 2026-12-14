@@ -69,6 +69,129 @@ func Set(addr string) error {
 	return nil
 }
 
+// LocalIP returns an address of this computer that requests can leave from,
+// or "" when there is none. It prefers a stable global IPv6 address to a
+// temporary one, and a global IPv6 address to a global IPv4 address, which is
+// usually behind NAT and cannot be bound.
+func LocalIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var addrs []localAddress
+	for _, in := range ifaces {
+		if in.Flags&net.FlagUp == 0 || in.Flags&net.FlagLoopback != 0 || virtualInterface(in.Name) {
+			continue
+		}
+		list, err := in.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range list {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ones, _ := ipnet.Mask.Size()
+			addrs = append(addrs, localAddress{ip: ipnet.IP, prefix: ones})
+		}
+	}
+	return pickLocalIP(addrs)
+}
+
+// localAddress is an address of an interface and its prefix length.
+type localAddress struct {
+	ip     net.IP
+	prefix int
+}
+
+// pickLocalIP is the best address among addrs to send requests from.
+func pickLocalIP(addrs []localAddress) string {
+	best, rank := "", 3
+	for _, a := range addrs {
+		if !usableSource(a.ip) {
+			continue
+		}
+		r := sourceRank(a)
+		if r < rank {
+			best, rank = a.ip.String(), r
+		}
+	}
+	return best
+}
+
+// sourceRank orders the usable addresses: a stable IPv6 address first, then
+// a temporary IPv6 address, then IPv4.
+func sourceRank(a localAddress) int {
+	if a.ip.To4() != nil {
+		return 2
+	}
+	if a.prefix >= 128 {
+		return 1
+	}
+	return 0
+}
+
+// usableSource reports whether ip can be the source of an internet request,
+// not an address local to this computer, a tunnel, or a private network.
+func usableSource(ip net.IP) bool {
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		switch {
+		case ip4[0] == 0 || ip4[0] >= 240:
+			return false // this network and reserved
+		case ip4[0] == 100 && ip4[1]&0xc0 == 0x40:
+			return false // carrier-grade NAT
+		case ip4[0] == 198 && ip4[1]&0xfe == 18:
+			return false // benchmarking
+		case ip4[0] == 192 && ip4[1] == 0 && (ip4[2] == 0 || ip4[2] == 2):
+			return false // protocol assignments and documentation
+		case ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100:
+			return false // documentation
+		case ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113:
+			return false // documentation
+		}
+		return true
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return false
+	}
+	switch {
+	case ip16[0] == 0x01 && ip16[1] == 0x00:
+		return false // discard-only
+	case ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00:
+		return false // Teredo
+	case ip16[0] == 0x20 && ip16[1] == 0x02:
+		return false // 6to4
+	case ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x0d && ip16[3] == 0xb8:
+		return false // documentation
+	case ip16[0] == 0x64 && ip16[1] == 0xff && ip16[2] == 0x9b:
+		return false // NAT64
+	}
+	return true
+}
+
+// virtualInterface reports whether name is of a virtual adapter, such as a
+// VPN's or a virtual machine's, whose address usually is not the one to
+// reach the internet from.
+func virtualInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, word := range []string{
+		"vpn", "tunnel", "wireguard", "tailscale", "zerotier", "radmin",
+		"vethernet", "vmware", "virtualbox", "vbox", "hyper-v", "wsl",
+		"clash", "mihomo", "tun", "tap", "sangfor", "easyconnect",
+	} {
+		if strings.Contains(name, word) {
+			return true
+		}
+	}
+	return false
+}
+
 // dial opens the connection to addr from the address chosen, where that is
 // the one it should leave from.
 func dial(ctx context.Context, network, addr string) (net.Conn, error) {

@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"net"
 	"net/http"
 	"testing"
 )
@@ -67,5 +68,34 @@ func TestChosenAddressBypassesTheSystemProxy(t *testing.T) {
 	}
 	if u, err := proxy(req); err != nil || u != nil {
 		t.Fatalf("a chosen address should go out directly, got %v, %v", u, err)
+	}
+}
+
+// Auto-detection chooses a stable public IPv6 address over a temporary one,
+// skips addresses that cannot reach the internet, and falls back to IPv4.
+func TestLocalIPRanking(t *testing.T) {
+	stable := localAddress{net.ParseIP("2409:8a55:40cb:a1f1:c769:db91:49f1:b3b2"), 64}
+	temporary := localAddress{net.ParseIP("2409:8a55:40cb:a1f1:258c:31df:598f:6fbe"), 128}
+	public4 := localAddress{net.ParseIP("8.8.8.8"), 24}
+	bad := []localAddress{
+		{net.ParseIP("192.168.10.51"), 24},
+		{net.ParseIP("198.18.0.1"), 30},
+		{net.ParseIP("100.64.1.2"), 10},
+		{net.ParseIP("fd00::1"), 64},
+		{net.ParseIP("fe80::1"), 64},
+		{net.ParseIP("2001:db8::1"), 64},
+	}
+	all := append([]localAddress{temporary, public4}, bad...)
+	if got := pickLocalIP(append(all, stable)); got != stable.ip.String() {
+		t.Errorf("preferred %q, want the stable IPv6 address %q", got, stable.ip)
+	}
+	if got := pickLocalIP(all); got != temporary.ip.String() {
+		t.Errorf("preferred %q, want the temporary IPv6 address %q", got, temporary.ip)
+	}
+	if got := pickLocalIP(append(bad, public4)); got != public4.ip.String() {
+		t.Errorf("preferred %q, want the public IPv4 address %q", got, public4.ip)
+	}
+	if got := pickLocalIP(bad); got != "" {
+		t.Errorf("picked %q among unusable addresses", got)
 	}
 }

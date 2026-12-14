@@ -22,6 +22,9 @@ import (
 	"mygo-music/internal/plugin"
 )
 
+// findRequestIP is the address the Network page fills in; tests replace it.
+var findRequestIP = egress.LocalIP
+
 // openSettings shows the settings window, opening it the first time.
 func (a *app) openSettings() {
 	if a.win == nil {
@@ -1047,6 +1050,23 @@ func (a *app) settingsSections(p palette) []settingsSection {
 				if !f {
 					save()
 				}
+			})
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Button(T("Auto-detect")).Key("request-ip-auto").
+					Style(style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(7)).
+					OnClick(func() {
+						addr := findRequestIP()
+						if addr == "" {
+							a.toast.Set(T("No public IP address found on this computer"))
+							return
+						}
+						ip.Set(addr)
+						if s.RequestIP != addr {
+							s.RequestIP = addr
+							a.changed()
+						}
+						a.toast.Set(Tf("Request Source IP set to %s", addr))
+					})
 			})
 		})
 		n := T("Requests from an address chosen go out directly, not through the system proxy. A VPN or tunnel on this computer may let only its IPv6 address through.")
