@@ -200,9 +200,9 @@ func (t *togetherState) begin(room *music.TogetherRoom, host bool, myID string) 
 	t.gen++
 	t.room, t.host, t.myID = room, host, myID
 	t.playlist = nil
+	t.lastQueue = queueHash(t.queueTracks())
 	if host {
-		t.playlist = append([]music.Track(nil), t.a.pl.Queue()...)
-		t.lastQueue = queueHash(t.playlist)
+		t.playlist = t.queueTracks()
 	}
 	t.err, t.busy = "", false
 	t.missing = 0
@@ -354,7 +354,7 @@ func (t *togetherState) rejoin(room *music.TogetherRoom, keptHost bool, myID str
 	}
 	// As host, a queue it didn't change publishes nothing: the room's list is
 	// already the truth.
-	t.lastQueue = queueHash(t.a.pl.Queue())
+	t.lastQueue = queueHash(t.queueTracks())
 	t.suppressUntil, t.pending = time.Time{}, nil
 	t.lastSync, t.lastBeat, t.lastStatus = time.Time{}, time.Time{}, time.Time{}
 	t.restoring = true
@@ -465,8 +465,8 @@ func (t *togetherState) monitor(now time.Time) {
 		return
 	}
 	t.lastPos = pos
-	if t.host && !t.publishing {
-		if hash := queueHash(t.a.pl.Queue()); hash != t.lastQueue {
+	if !t.publishing {
+		if hash := queueHash(t.queueTracks()); hash != t.lastQueue {
 			t.lastQueue = hash
 			t.publish()
 		}
@@ -514,8 +514,10 @@ func (t *togetherState) publish() {
 	if src == nil {
 		return
 	}
-	ids := make([]string, 0, len(t.a.pl.Queue()))
-	for _, tr := range t.a.pl.Queue() {
+	tracks := t.queueTracks()
+	t.playlist = append([]music.Track(nil), tracks...)
+	ids := make([]string, 0, len(tracks))
+	for _, tr := range tracks {
 		if tr.ID != "" {
 			ids = append(ids, tr.ID)
 		}
@@ -545,7 +547,11 @@ func (t *togetherState) applySync(sync *music.TogetherSync) {
 		return
 	}
 	if len(sync.Tracks) > 0 {
-		t.playlist = append([]music.Track(nil), sync.Tracks...)
+		if !t.restoring {
+			t.followPlaylist(sync.Tracks)
+		} else {
+			t.playlist = append([]music.Track(nil), sync.Tracks...)
+		}
 	}
 	if t.restoring && len(sync.Tracks) > 0 {
 		t.restore(sync, time.Now())
@@ -564,6 +570,18 @@ func (t *togetherState) applySync(sync *music.TogetherSync) {
 	t.applyCommand(cmd)
 }
 
+// followPlaylist takes the room's list as the queue's play order, keeping
+// the track playing at its place in it: an edit to the room any member made.
+func (t *togetherState) followPlaylist(tracks []music.Track) {
+	t.playlist = append([]music.Track(nil), tracks...)
+	if queueHash(tracks) != queueHash(t.queueTracks()) {
+		if t.a.pl.AdoptQueue(tracks) {
+			t.changed()
+		}
+	}
+	t.lastQueue = queueHash(tracks)
+}
+
 // restore takes the room's list and the command it last played on the first
 // sync after rejoining: a room that is playing is followed from where it is,
 // and one that is paused loads the room's queue and stays at the progress it
@@ -577,7 +595,7 @@ func (t *togetherState) restore(sync *music.TogetherSync, now time.Time) {
 	}
 	t.a.pl.SetPlaying(plan.playing)
 	t.lastTrack, t.lastPlay, t.lastPos = plan.target, plan.playing, plan.pos
-	t.lastQueue = queueHash(t.playlist)
+	t.lastQueue = queueHash(t.queueTracks())
 	if cmd.ServerSeq != 0 {
 		t.lastSeq = cmd.ServerSeq
 	}
@@ -638,6 +656,7 @@ func (t *togetherState) applyCommand(cmd music.TogetherCommand) {
 		}
 		if index >= 0 {
 			t.a.pl.PlayQueue(list, index)
+			t.lastQueue = queueHash(t.queueTracks())
 			t.pending = &togetherPending{
 				trackID: target, progress: togetherProgress(cmd, now), playing: togetherPlaying(cmd),
 			}
@@ -769,6 +788,19 @@ func queueHash(tracks []music.Track) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// queueTracks returns the queue in the order it plays.
+func (t *togetherState) queueTracks() []music.Track {
+	order, _ := t.a.pl.PlayOrder()
+	q := t.a.pl.Queue()
+	out := make([]music.Track, 0, len(order))
+	for _, i := range order {
+		if i >= 0 && i < len(q) {
+			out = append(out, q[i])
+		}
+	}
+	return out
 }
 
 // togetherPlaying is whether a room command wants the track playing.

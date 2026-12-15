@@ -1273,7 +1273,8 @@ func (a *app) timedLines(scroll ui.Element, linesFn func() []lyrics.Line, curFn 
 }
 
 // queuePane lists the whole queue in play order, the track playing marked
-// among the others: a click plays one there, and the list stays as it is.
+// among the others: a click plays one there, and dragging a row or its menu
+// changes the order it plays in.
 func (a *app) queuePane() {
 	pl := a.pl
 	orderMemo := ui.NewMemoFunc(func() []int {
@@ -1313,7 +1314,7 @@ func (a *app) queuePane() {
 					style.Hover(style.Background(white.Alpha(0.08))),
 				)
 			}),
-		).FocusRing(false).Label(tr.Name).ContextMenu(a.songItems(tr, ""))
+		).FocusRing(false).Label(tr.Name).ContextMenu(a.queueItems(tr, i))
 		if tr.Unavailable {
 			row.Style(style.Opacity(0.4))
 		}
@@ -1331,6 +1332,9 @@ func (a *app) queuePane() {
 			}
 		})
 	}).RowHeight(60).Style(style.Grow(1), style.Padding(8, 0, 40, 0), style.Gap(2))
+	list.Reorder(func(rows []int, to int) {
+		a.pl.SetPlayOrder(ui.MoveItems(orderMemo.Peek(), rows, to))
+	})
 	list.Element.Key("queue")
 
 	// Opened, it shows the track playing at its top; after, it follows it

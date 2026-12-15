@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -329,5 +330,94 @@ func TestShuffleOrderHead(t *testing.T) {
 	p.shuffleOrder(3)
 	if p.order[0] != 3 {
 		t.Errorf("picked song is at %v", p.order)
+	}
+}
+
+// playIDs returns the queue's IDs in play order.
+func playIDs(p *Player) []string {
+	order, _ := p.PlayOrder()
+	q := p.Queue()
+	ids := make([]string, len(order))
+	for i, k := range order {
+		ids[i] = q[k].ID
+	}
+	return ids
+}
+
+// Play Next puts a song after the one playing and Add to Queue at the end,
+// without listing a song twice; a queued song goes next from wherever it was.
+func TestQueueEdits(t *testing.T) {
+	one, two, three, four := music.Track{ID: "1"}, music.Track{ID: "2"}, music.Track{ID: "3"}, music.Track{ID: "4"}
+	p := &Player{at: -1}
+	p.Cue([]music.Track{one, two, three})
+	if !p.InQueue(two) || p.InQueue(four) {
+		t.Fatalf("queued: %v, %v", p.InQueue(two), p.InQueue(four))
+	}
+	p.AddToQueue([]music.Track{four, two})
+	if got := playIDs(p); !slices.Equal(got, []string{"1", "2", "3", "4"}) {
+		t.Fatalf("added to the queue at %v", got)
+	}
+	p.PlayNext([]music.Track{four})
+	if got := playIDs(p); !slices.Equal(got, []string{"1", "4", "2", "3"}) {
+		t.Fatalf("played next at %v", got)
+	}
+	p.PlayNext([]music.Track{two})
+	if got := playIDs(p); !slices.Equal(got, []string{"1", "2", "4", "3"}) {
+		t.Fatalf("a queued song went next at %v", got)
+	}
+	p.PlayNext([]music.Track{one})
+	p.AddToQueue([]music.Track{one})
+	if got := playIDs(p); !slices.Equal(got, []string{"1", "2", "4", "3"}) {
+		t.Fatalf("the song playing was queued again: %v", got)
+	}
+	if _, at := p.PlayOrder(); at != 0 {
+		t.Errorf("the song playing is at %d", at)
+	}
+	// With nothing playing, Play Next puts a song first.
+	p = &Player{at: -1}
+	p.PlayNext([]music.Track{one, two})
+	if got := playIDs(p); !slices.Equal(got, []string{"1", "2"}) {
+		t.Fatalf("with nothing playing, Play Next made %v", got)
+	}
+}
+
+// Reordering the queue moves the current track with it, and an order that
+// is not the queue's indices changes nothing.
+func TestSetPlayOrder(t *testing.T) {
+	p := &Player{at: -1}
+	p.Cue([]music.Track{{ID: "1"}, {ID: "2"}, {ID: "3"}})
+	p.SetPlayOrder([]int{2, 0, 1})
+	order, at := p.PlayOrder()
+	if !slices.Equal(order, []int{2, 0, 1}) || at != 1 {
+		t.Fatalf("order %v, current at %d", order, at)
+	}
+	if cur := p.Current(); cur == nil || cur.ID != "1" {
+		t.Fatalf("playing %+v", cur)
+	}
+	p.SetPlayOrder([]int{0, 0, 2})
+	if order, _ := p.PlayOrder(); !slices.Equal(order, []int{2, 0, 1}) {
+		t.Errorf("a bad order changed the queue to %v", order)
+	}
+}
+
+// Adopting a room's list keeps the track playing at its place in it, and
+// a list without it changes nothing.
+func TestAdoptQueue(t *testing.T) {
+	p := &Player{at: -1}
+	p.Cue([]music.Track{{ID: "1"}, {ID: "2"}})
+	if !p.AdoptQueue([]music.Track{{ID: "3"}, {ID: "2"}, {ID: "1"}}) {
+		t.Fatal("wouldn't adopt a list with the track playing")
+	}
+	if got := playIDs(p); !slices.Equal(got, []string{"3", "2", "1"}) {
+		t.Fatalf("adopted as %v", got)
+	}
+	if _, at := p.PlayOrder(); at != 2 {
+		t.Errorf("the track playing is at %d", at)
+	}
+	if p.AdoptQueue([]music.Track{{ID: "3"}, {ID: "2"}}) {
+		t.Error("adopted a list without the track playing")
+	}
+	if got := playIDs(p); !slices.Equal(got, []string{"3", "2", "1"}) {
+		t.Errorf("the queue changed to %v", got)
 	}
 }

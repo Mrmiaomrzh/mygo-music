@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -366,6 +367,85 @@ func (p *Player) appendTracks(tracks []music.Track) {
 	p.stateChanged()
 }
 
+// queueIndex returns where tr is in the queue, or -1.
+func (p *Player) queueIndex(tr music.Track) int {
+	for i := range p.queue {
+		if p.queue[i].Source == tr.Source && p.queue[i].ID == tr.ID {
+			return i
+		}
+	}
+	return -1
+}
+
+// InQueue reports whether tr is in the queue.
+func (p *Player) InQueue(tr music.Track) bool { return p.queueIndex(tr) >= 0 }
+
+// AddToQueue adds tracks to the end of the queue, skipping those in it.
+func (p *Player) AddToQueue(tracks []music.Track) {
+	added := false
+	for _, t := range tracks {
+		if p.queueIndex(t) >= 0 {
+			continue
+		}
+		p.order = append(p.order, len(p.queue))
+		p.queue = append(p.queue, t)
+		added = true
+	}
+	if added {
+		p.stateChanged()
+	}
+}
+
+// PlayNext puts tracks in the queue right after the one playing, skipping
+// those in it: one already queued among them moves up to go next.
+func (p *Player) PlayNext(tracks []music.Track) {
+	cur := -1
+	if p.at >= 0 && p.at < len(p.order) {
+		cur = p.order[p.at]
+	}
+	at := p.at + 1
+	if p.at < 0 {
+		at = 0
+	}
+	changed := false
+	for _, t := range tracks {
+		idx := p.queueIndex(t)
+		if cur >= 0 && idx == cur {
+			continue
+		}
+		if idx < 0 {
+			idx = len(p.queue)
+			p.queue = append(p.queue, t)
+		} else {
+			pos := slices.Index(p.order, idx)
+			if pos < 0 {
+				continue
+			}
+			p.order = slices.Delete(p.order, pos, pos+1)
+			if pos < at {
+				at--
+			}
+		}
+		at = min(max(at, 0), len(p.order))
+		p.order = slices.Insert(p.order, at, idx)
+		at++
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	p.at = -1
+	if cur >= 0 {
+		for i, v := range p.order {
+			if v == cur {
+				p.at = i
+				break
+			}
+		}
+	}
+	p.stateChanged()
+}
+
 // shuffleOrder puts the order in a random one with first at its head, or
 // with any at its head when first is below 0.
 func (p *Player) shuffleOrder(first int) {
@@ -445,6 +525,63 @@ func (p *Player) Downloaded() (float64, bool) {
 // PlayOrder returns the queue's indices in play order, and where the
 // current track is among them, -1 for none.
 func (p *Player) PlayOrder() ([]int, int) { return p.order, p.at }
+
+// SetPlayOrder makes the queue play in the order given, the queue's
+// indices, keeping the track playing where it is among them.
+func (p *Player) SetPlayOrder(order []int) {
+	if len(order) != len(p.order) {
+		return
+	}
+	seen := make([]bool, len(order))
+	for _, v := range order {
+		if v < 0 || v >= len(order) || seen[v] {
+			return
+		}
+		seen[v] = true
+	}
+	cur := -1
+	if p.at >= 0 && p.at < len(p.order) {
+		cur = p.order[p.at]
+	}
+	p.order = append([]int(nil), order...)
+	if cur >= 0 {
+		p.at = -1
+		for i, v := range p.order {
+			if v == cur {
+				p.at = i
+				break
+			}
+		}
+	}
+	p.stateChanged()
+}
+
+// AdoptQueue replaces the queue and its play order with tracks, keeping
+// the track playing if they are among them. It reports whether it did: a
+// list without the track playing leaves the queue as it was.
+func (p *Player) AdoptQueue(tracks []music.Track) bool {
+	at := -1
+	if p.track != nil {
+		tr := p.track
+		at = slices.IndexFunc(tracks, func(t music.Track) bool {
+			return t.Source == tr.Source && t.ID == tr.ID
+		})
+		if at < 0 {
+			return false
+		}
+	}
+	p.queue = append([]music.Track(nil), tracks...)
+	p.order = make([]int, len(tracks))
+	for i := range p.order {
+		p.order[i] = i
+	}
+	p.at = at
+	if at >= 0 {
+		p.track = &p.queue[at]
+	}
+	p.stateChanged()
+	return true
+}
 
 func (p *Player) Next() {
 	if len(p.order) == 0 {

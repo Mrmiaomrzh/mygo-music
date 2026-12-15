@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -242,4 +243,41 @@ func TestTogetherRestorePlan(t *testing.T) {
 	if plan.playing || plan.pos != 0 || plan.index != 0 || plan.target != "1" {
 		t.Fatalf("a room without our track came back as %+v", plan)
 	}
+}
+
+// A room follows an edit any member makes to the queue: the edit goes out in
+// play order, and the room's list takes over the queue with the song playing
+// kept where it now sits.
+func TestTogetherFollowsQueueEdits(t *testing.T) {
+	a := newTestApp()
+	a.together = newTogether(a)
+	a.pl.Cue([]music.Track{song("1", "一"), song("2", "二")})
+	fake(a).togetherSync = func(string) (*music.TogetherSync, error) { return &music.TogetherSync{}, nil }
+	got := make(chan []string, 1)
+	fake(a).togetherPlaylist = func(roomID string, version int64, mode string, ids []string) error {
+		got <- ids
+		return nil
+	}
+	a.together.begin(&music.TogetherRoom{ID: "room_1", CreatorID: "8"}, false, "7")
+	a.pl.PlayNext([]music.Track{song("3", "三")})
+	a.together.monitor(time.Now())
+	select {
+	case ids := <-got:
+		if !slices.Equal(ids, []string{"1", "3", "2"}) {
+			t.Fatalf("published %v", ids)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("an edit to the queue was never published")
+	}
+	a.together.applySync(&music.TogetherSync{Tracks: []music.Track{song("2", "二"), song("1", "一"), song("3", "三")}})
+	if got := playIDs(a.pl); !slices.Equal(got, []string{"2", "1", "3"}) {
+		t.Fatalf("the room's list made the queue play %v", got)
+	}
+	if cur := a.pl.Current(); cur == nil || cur.ID != "1" {
+		t.Fatalf("the room's list changed the song playing to %+v", cur)
+	}
+	if _, at := a.pl.PlayOrder(); at != 1 {
+		t.Errorf("the song playing is at %d", at)
+	}
+	a.together.stop()
 }
